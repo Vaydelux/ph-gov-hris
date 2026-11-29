@@ -16,3 +16,6 @@ No statutory rates, payroll formula, salary schedule, loan-priority policy, prod
 
 ## Qualification environment repair
 The first workflow run stopped before the new tests because Prisma rejected pre-existing block-comment syntax in the shared schema. Comments were converted to Prisma-supported line comments only; model declarations, fields, enums, indexes, relations and defaults were not changed. The workflow now validates the schema explicitly before client generation.
+
+## Shared schema correction
+Prisma validation also found a type-name collision: the schema declared both `enum Role` and `model Role`. The application resolves role codes from database-managed Role records, so `Role.code` is a unique String rather than a duplicate enum. All remaining enum values were expanded to Prisma's supported multiline syntax. This changes no model, field name, relation, index, or database data; if an older database contains the invalid draft enum, a reviewed migration will be needed before applying the corrected schema. No migration was generated or applied in this PR.

@@ -18,24 +18,130 @@ datasource db {
 }
 
 // ================= enums =================
-enum Role { SYSTEM_ADMIN ADMINISTRATOR HR_OFFICER PAYROLL_OFFICER ACCOUNTING SUPERVISOR DEPARTMENT_HEAD EMPLOYEE HIRING_MANAGER APPLICANT }
-enum AppointmentType { PERMANENT CASUAL JOB_ORDER COS }
-enum EmployeeStatus { ACTIVE SEPARATED ON_LEAVE }
-enum AttendanceStatus { ON_TIME LATE UNDERTIME LATE_AND_UNDERTIME ABSENT ON_LEAVE HOLIDAY REST_DAY OFFICIAL_BUSINESS INCOMPLETE }
-enum AdjustmentStatus { PENDING APPROVED REJECTED }
-enum AdjustmentKind { CLOCK_IN CLOCK_OUT FULL_DAY STATUS }
-enum LeaveStatus { PENDING_SUPERVISOR PENDING_HR APPROVED REJECTED CANCELLED }
-enum LedgerType { CREDIT DEBIT ADJUSTMENT REVERSAL EXPIRY }
-enum SchemeCode { GSIS PHILHEALTH PAGIBIG WTAX }
-enum LoanStatus { DRAFT SUBMITTED UNDER_REVIEW APPROVED ACTIVE PAID REJECTED CANCELLED }
-enum LoanLedgerType { DISBURSEMENT PAYROLL_PAYMENT MANUAL_PAYMENT ADJUSTMENT REVERSAL }
-enum PayrollRunStatus { DRAFT QUEUED COMPUTING COMPUTED FOR_VERIFICATION VERIFIED FOR_APPROVAL APPROVED RELEASED FAILED CANCELLED }
-enum CandidateStatus { NEW UNDER_REVIEW SHORTLISTED INTERVIEW_SCHEDULED INTERVIEWED FOR_FINAL_REVIEW HIRED REJECTED WITHDRAWN }
-enum JobStatus { DRAFT OPEN CLOSED }
-enum ReportStatus { QUEUED PROCESSING DONE FAILED }
-enum HolidayType { REGULAR SPECIAL }
-enum NotificationType { LEAVE ATTENDANCE PAYROLL LOAN RECRUITMENT REPORT SYSTEM }
-enum TimeLogSource { BIOMETRIC MANUAL }
+
+enum AppointmentType {
+  PERMANENT
+  CASUAL
+  JOB_ORDER
+  COS
+}
+enum EmployeeStatus {
+  ACTIVE
+  SEPARATED
+  ON_LEAVE
+}
+enum AttendanceStatus {
+  ON_TIME
+  LATE
+  UNDERTIME
+  LATE_AND_UNDERTIME
+  ABSENT
+  ON_LEAVE
+  HOLIDAY
+  REST_DAY
+  OFFICIAL_BUSINESS
+  INCOMPLETE
+}
+enum AdjustmentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum AdjustmentKind {
+  CLOCK_IN
+  CLOCK_OUT
+  FULL_DAY
+  STATUS
+}
+enum LeaveStatus {
+  PENDING_SUPERVISOR
+  PENDING_HR
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+enum LedgerType {
+  CREDIT
+  DEBIT
+  ADJUSTMENT
+  REVERSAL
+  EXPIRY
+}
+enum SchemeCode {
+  GSIS
+  PHILHEALTH
+  PAGIBIG
+  WTAX
+}
+enum LoanStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  ACTIVE
+  PAID
+  REJECTED
+  CANCELLED
+}
+enum LoanLedgerType {
+  DISBURSEMENT
+  PAYROLL_PAYMENT
+  MANUAL_PAYMENT
+  ADJUSTMENT
+  REVERSAL
+}
+enum PayrollRunStatus {
+  DRAFT
+  QUEUED
+  COMPUTING
+  COMPUTED
+  FOR_VERIFICATION
+  VERIFIED
+  FOR_APPROVAL
+  APPROVED
+  RELEASED
+  FAILED
+  CANCELLED
+}
+enum CandidateStatus {
+  NEW
+  UNDER_REVIEW
+  SHORTLISTED
+  INTERVIEW_SCHEDULED
+  INTERVIEWED
+  FOR_FINAL_REVIEW
+  HIRED
+  REJECTED
+  WITHDRAWN
+}
+enum JobStatus {
+  DRAFT
+  OPEN
+  CLOSED
+}
+enum ReportStatus {
+  QUEUED
+  PROCESSING
+  DONE
+  FAILED
+}
+enum HolidayType {
+  REGULAR
+  SPECIAL
+}
+enum NotificationType {
+  LEAVE
+  ATTENDANCE
+  PAYROLL
+  LOAN
+  RECRUITMENT
+  REPORT
+  SYSTEM
+}
+enum TimeLogSource {
+  BIOMETRIC
+  MANUAL
+}
 
 // ================= identity & authorization =================
 // Supabase Auth owns identity (auth.users). UserProfile mirrors the id and
@@ -62,7 +168,7 @@ model Permission {
 
 model Role {
   id          String           @id @default(uuid()) @db.Uuid
-  code        Role             @unique
+  code        String           @unique
   description String
   users       UserRole[]
   rolePerms   RolePermission[]
