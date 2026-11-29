@@ -19,3 +19,6 @@ The first workflow run stopped before the new tests because Prisma rejected pre-
 
 ## Shared schema correction
 Prisma validation also found a type-name collision: the schema declared both `enum Role` and `model Role`. The application resolves role codes from database-managed Role records, so `Role.code` is a unique String rather than a duplicate enum. All remaining enum values were expanded to Prisma's supported multiline syntax. This changes no model, field name, relation, index, or database data; if an older database contains the invalid draft enum, a reviewed migration will be needed before applying the corrected schema. No migration was generated or applied in this PR.
+
+## Explicit employee/profile relation names
+The shared schema contains two separate unique foreign-key links between Employee and UserProfile (UserProfile.employeeId and Employee.userId). Prisma cannot infer two unnamed relations between the same models. The existing scalar columns are preserved and the two relations are explicitly named with inverse relation fields; no columns or database records are changed.
