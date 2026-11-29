@@ -25,6 +25,9 @@ jobs:
     name: Payroll transaction tests and API typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
