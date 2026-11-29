@@ -28,3 +28,6 @@ The active Nest application imports the root `auth.ts` and `payroll.ts` modules.
 
 ## Shared API/worker Prisma client generation
 The canonical root schema now generates API and worker clients into their respective workspace `.prisma/client` directories. Both TypeScript projects resolve `@prisma/client` through their package-local wrappers, while the shared payroll-processing source resolves through the active project's path mapping. The legacy unused worker processor file is excluded from the worker typecheck; the running worker entrypoint calls the shared `computeRun` implementation directly. The CI gate now typechecks both active API and worker projects.
+
+## Follow-up typecheck correction
+The first generated-client attempt confirmed Prisma's guard against writing into the `@prisma/client` package itself. The generators now target each workspace's supported `.prisma/client` directory, and TypeScript path mappings point directly to the generated declarations. The active Supabase guard also now calls its injected `this.prisma` service rather than an undefined free variable.

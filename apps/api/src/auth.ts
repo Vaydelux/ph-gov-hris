@@ -53,7 +53,7 @@ export class SupabaseAuthGuard implements CanActivate {
       return true;
     }
 
-    const profile = await prisma.userProfile.findUnique({
+    const profile = await this.prisma.userProfile.findUnique({
       where: { id: sub },
       include: { roles: { include: { role: { include: { rolePerms: { include: { permission: true } } } } } } },
     });
