@@ -17,7 +17,7 @@ datasource db {
   directUrl = env("DIRECT_URL") // Supabase pooler requires direct URL for migrations
 }
 
-/* ================= enums ================= */
+// ================= enums =================
 enum Role { SYSTEM_ADMIN ADMINISTRATOR HR_OFFICER PAYROLL_OFFICER ACCOUNTING SUPERVISOR DEPARTMENT_HEAD EMPLOYEE HIRING_MANAGER APPLICANT }
 enum AppointmentType { PERMANENT CASUAL JOB_ORDER COS }
 enum EmployeeStatus { ACTIVE SEPARATED ON_LEAVE }
@@ -37,10 +37,10 @@ enum HolidayType { REGULAR SPECIAL }
 enum NotificationType { LEAVE ATTENDANCE PAYROLL LOAN RECRUITMENT REPORT SYSTEM }
 enum TimeLogSource { BIOMETRIC MANUAL }
 
-/* ================= identity & authorization =================
-   Supabase Auth owns identity (auth.users). UserProfile mirrors the id and
-   carries app-side role assignments. Roles/permissions live in THIS database
-   and are resolved server-side — never from browser-supplied claims. */
+// ================= identity & authorization =================
+// Supabase Auth owns identity (auth.users). UserProfile mirrors the id and
+// carries app-side role assignments. Roles/permissions live in THIS database
+// and are resolved server-side — never from browser-supplied claims.
 model UserProfile {
   id          String    @id @db.Uuid // == supabase auth.users.id
   email       String    @unique
@@ -86,7 +86,7 @@ model UserRole {
   @@unique([userId, roleId])
 }
 
-/* ================= organization ================= */
+// ================= organization =================
 model Agency {
   id      String   @id @default(uuid()) @db.Uuid
   code    String   @unique
@@ -143,7 +143,7 @@ model Position {
   employees    Employee[]
 }
 
-/* ================= employees ================= */
+// ================= employees =================
 model Employee {
   id              String           @id @default(uuid()) @db.Uuid
   employeeNo      String           @unique
@@ -242,7 +242,7 @@ model EmployeeCompensation {
   @@index([employeeId, effectiveFrom])
 }
 
-/* ================= schedules & holidays ================= */
+// ================= schedules & holidays =================
 model WorkSchedule {
   id     String  @id @default(uuid()) @db.Uuid
   name   String
@@ -279,9 +279,9 @@ model Holiday {
   type HolidayType
 }
 
-/* ================= attendance & biometrics =================
-   RawTimeLog is append-only evidence; corrections create
-   AttendanceAdjustment rows, never rewrites. */
+// ================= attendance & biometrics =================
+// RawTimeLog is append-only evidence; corrections create
+// AttendanceAdjustment rows, never rewrites.
 model BiometricDevice {
   id          String           @id @default(uuid()) @db.Uuid
   name        String
@@ -376,7 +376,7 @@ model OvertimeRecord {
   createdAt   DateTime @default(now())
 }
 
-/* ================= leave ================= */
+// ================= leave =================
 model LeaveType {
   id          String              @id @default(uuid()) @db.Uuid
   code        String              @unique
@@ -444,7 +444,7 @@ model LeaveApproval {
   request   LeaveRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
 }
 
-/* ================= payroll ================= */
+// ================= payroll =================
 model SalarySchedule {
   id            String         @id @default(uuid()) @db.Uuid
   name          String
@@ -586,11 +586,11 @@ model BankExport {
   run       PayrollRun @relation(fields: [runId], references: [id], onDelete: Restrict)
 }
 
-/* ================= government deductions =================
-   Rules are effective-dated and immutable; a payroll run stores the resolved
-   version ids in EmployeePayroll.rulesUsed so history reproduces exactly.
-   DEMO seed tables must be flagged demo=true and replaced with legally
-   verified configuration before real payroll. */
+// ================= government deductions =================
+// Rules are effective-dated and immutable; a payroll run stores the resolved
+// version ids in EmployeePayroll.rulesUsed so history reproduces exactly.
+// DEMO seed tables must be flagged demo=true and replaced with legally
+// verified configuration before real payroll.
 model GovernmentContributionScheme {
   id          String                       @id @default(uuid()) @db.Uuid
   code        SchemeCode                   @unique
@@ -625,7 +625,7 @@ model TaxBracket {
   @@index([ruleId, fromAmt])
 }
 
-/* ================= allowances ================= */
+// ================= allowances =================
 model AllowanceType {
   id       String              @id @default(uuid()) @db.Uuid
   code     String              @unique
@@ -651,7 +651,7 @@ model EmployeeAllowance {
   @@index([employeeId, active])
 }
 
-/* ================= loans ================= */
+// ================= loans =================
 model LoanType {
   id           String         @id @default(uuid()) @db.Uuid
   code         String         @unique
@@ -708,7 +708,7 @@ model LoanPaymentSchedule {
   @@unique([loanId, seq])
 }
 
-/* ================= recruitment ================= */
+// ================= recruitment =================
 model JobPosting {
   id             String        @id @default(uuid()) @db.Uuid
   slug           String        @unique
@@ -818,7 +818,7 @@ model InterviewParticipant {
   @@unique([interviewId, userId])
 }
 
-/* ================= supporting ================= */
+// ================= supporting =================
 model Notification {
   id         String           @id @default(uuid()) @db.Uuid
   userId     String?          @db.Uuid

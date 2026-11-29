@@ -13,3 +13,6 @@ The active NestJS module imports `apps/api/src/payroll.ts`. Its verification/app
 
 ## Scope boundary
 No statutory rates, payroll formula, salary schedule, loan-priority policy, production database, Supabase settings, schema migration or bank-file behavior is changed. Unit tests use mocked Prisma transaction clients; production PostgreSQL concurrency/rollback behavior still requires a staging integration test before deployment.
+
+## Qualification environment repair
+The first workflow run stopped before the new tests because Prisma rejected pre-existing block-comment syntax in the shared schema. Comments were converted to Prisma-supported line comments only; model declarations, fields, enums, indexes, relations and defaults were not changed. The workflow now validates the schema explicitly before client generation.
