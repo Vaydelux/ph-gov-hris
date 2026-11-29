@@ -31,3 +31,6 @@ The canonical root schema now generates API and worker clients into their respec
 
 ## Follow-up typecheck correction
 The first generated-client attempt confirmed Prisma's guard against writing into the `@prisma/client` package itself. The generators now target each workspace's supported `.prisma/client` directory, and TypeScript path mappings point directly to the generated declarations. The active Supabase guard also now calls its injected `this.prisma` service rather than an undefined free variable.
+
+## Worker compiler path resolution
+The first worker typecheck found its tsconfig lacked `baseUrl` while using workspace path aliases. The worker now uses the same package-local base URL convention as the API; no runtime code changes.
