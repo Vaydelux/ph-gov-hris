@@ -3,7 +3,7 @@
  * correlation-id middleware, structured audit helper.
  */
 import { Injectable, OnModuleDestroy, OnModuleInit, type NestMiddleware } from "@nestjs/common";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
@@ -50,7 +50,7 @@ export class CorrelationMiddleware implements NestMiddleware {
 
 export interface AuditInput {
   actorId: string; actorName: string; action: string; entity: string; entityId: string;
-  before?: Record<string, unknown> | null; after?: Record<string, unknown> | null; requestId: string;
+  before?: Prisma.InputJsonValue | null; after?: Prisma.InputJsonValue | null; requestId: string;
 }
 
 /** Append-only audit write. Never logs tokens, passwords, or full payroll payloads. */
