@@ -54,7 +54,7 @@ export interface AuditInput {
 }
 
 /** Append-only audit write. Never logs tokens, passwords, or full payroll payloads. */
-export async function writeAudit(prisma: PrismaClient, a: AuditInput) {
+export async function writeAudit(prisma: Pick<PrismaClient, "auditLog">, a: AuditInput) {
   await prisma.auditLog.create({ data: { ...a, before: a.before ?? undefined, after: a.after ?? undefined } });
 }
 

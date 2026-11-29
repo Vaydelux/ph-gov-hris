@@ -63,19 +63,30 @@ export class PayrollService {
     actor: AuthUser, action: string, stamp: "verifiedAt" | "approvedAt" | "releasedAt",
     field: "verifiedBy" | "approvedBy" | "releasedBy",
   ) {
-    const run = await this.prisma.payrollRun.findUnique({ where: { id: runId } });
-    if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
-    if (!from.includes(run.status)) throw new ConflictException({ code: "INVALID_STATE", message: `Run is ${run.status}.` });
-    assertPayrollTransition(run.status as never, to);
-    const updated = await this.prisma.payrollRun.update({
-      where: { id: runId },
-      data: { status: to, [stamp]: new Date(), [field]: actor.sub, log: { push: `${actor.fullName}: ${action}` } },
+    return this.prisma.$transaction(async (tx) => {
+      const run = await tx.payrollRun.findUnique({ where: { id: runId } });
+      if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
+      if (!from.includes(run.status)) throw new ConflictException({ code: "INVALID_STATE", message: `Run is ${run.status}.` });
+      assertPayrollTransition(run.status as never, to);
+
+      // Compare-and-set prevents concurrent verify/approve requests from
+      // both advancing the same previously-read state.
+      const changed = await tx.payrollRun.updateMany({
+        where: { id: runId, status: run.status },
+        data: { status: to, [stamp]: new Date(), [field]: actor.sub, log: { push: `${actor.fullName}: ${action}` } },
+      });
+      if (changed.count !== 1) {
+        throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while this action was being applied. Refresh and retry." });
+      }
+
+      const updated = await tx.payrollRun.findUnique({ where: { id: runId } });
+      if (!updated) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
+      await writeAudit(tx, {
+        actorId: actor.sub, actorName: actor.fullName, action: `payroll.${action}`, entity: "PayrollRun",
+        entityId: runId, before: { status: run.status }, after: { status: to }, requestId: `${Date.now()}`,
+      });
+      return updated;
     });
-    await writeAudit(this.prisma, {
-      actorId: actor.sub, actorName: actor.fullName, action: `payroll.${action}`, entity: "PayrollRun",
-      entityId: runId, before: { status: run.status }, after: { status: to }, requestId: `${Date.now()}`,
-    });
-    return updated;
   }
 
   verify(runId: string, actor: AuthUser) { return this.advance(runId, ["COMPUTED"], "VERIFIED", actor, "verify", "verifiedAt", "verifiedBy"); }
@@ -83,19 +94,20 @@ export class PayrollService {
 
   /** Transactional release: payslips + loan amortizations + attendance lock. */
   async release(runId: string, actor: AuthUser) {
-    const run = await this.prisma.payrollRun.findUnique({ where: { id: runId }, include: { period: true } });
-    if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
-    if (run.status !== "APPROVED") throw new ConflictException({ code: "INVALID_STATE", message: "Only APPROVED runs release." });
-    assertPayrollTransition(run.status, "RELEASED");
-
-    const lines = await this.prisma.employeePayroll.findMany({ where: { runId } });
     const result = await this.prisma.$transaction(async (tx) => {
+      const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { period: true } });
+      if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
+      if (run.status !== "APPROVED") throw new ConflictException({ code: "INVALID_STATE", message: "Only APPROVED runs release." });
+      assertPayrollTransition(run.status, "RELEASED");
+
+      // Read the payroll snapshot inside the same transaction as release.
+      const lines = await tx.employeePayroll.findMany({ where: { runId } });
       let slips = 0; let loanPosts = 0;
       for (const line of lines) {
         const exists = await tx.payslip.findFirst({ where: { employeePayrollId: line.id } });
         if (!exists) {
           await tx.payslip.create({
-            data: { number: `${run.period.label.replace(/\D/g, "")}-${(slips + 1).toString().padStart(4, "0")}`, employeePayrollId: line.id },
+            data: { number: `${run.period.label.replace(/\\D/g, "")}-${(slips + 1).toString().padStart(4, "0")}`, employeePayrollId: line.id },
           });
           slips++;
         }
@@ -108,7 +120,7 @@ export class PayrollService {
               update: {},
               create: {
                 loanId: activeLoan.id, type: "PAYROLL_PAYMENT", amount: line.loan,
-                refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: "system",
+                refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub,
               },
             });
             loanPosts++;
@@ -118,18 +130,30 @@ export class PayrollService {
       await tx.attendanceDay.updateMany({
         where: { date: { gte: run.period.from, lte: run.period.to } }, data: { finalized: true },
       });
-      return tx.payrollRun.update({
-        where: { id: runId },
+
+      // The status compare-and-set and audit insert are in this transaction:
+      // a competing release or audit failure rolls back all release side effects.
+      const changed = await tx.payrollRun.updateMany({
+        where: { id: runId, status: "APPROVED" },
         data: { status: "RELEASED", releasedAt: new Date(), releasedBy: actor.sub, log: { push: `Released — ${slips} payslips, ${loanPosts} loan postings` } },
       });
+      if (changed.count !== 1) {
+        throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while release was being applied. Refresh and retry." });
+      }
+      const updated = await tx.payrollRun.findUnique({ where: { id: runId } });
+      if (!updated) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
+      await writeAudit(tx, {
+        actorId: actor.sub, actorName: actor.fullName, action: "payroll.release", entity: "PayrollRun",
+        entityId: runId, before: { status: "APPROVED" },
+        after: { status: "RELEASED", net: run.net.toString(), payslips: slips, loanPosts },
+        requestId: `${Date.now()}`,
+      });
+      return { updated, slips, loanPosts };
     });
-    await writeAudit(this.prisma, {
-      actorId: actor.sub, actorName: actor.fullName, action: "payroll.release", entity: "PayrollRun",
-      entityId: runId, before: { status: "APPROVED" }, after: { status: "RELEASED", net: run.net.toString() }, requestId: `${Date.now()}`,
-    });
-    structuredLog("info", "payroll.released", { runId });
-    return result;
+    structuredLog("info", "payroll.released", { runId, payslips: result.slips, loanPosts: result.loanPosts });
+    return result.updated;
   }
+
 }
 
 @Controller("payroll")

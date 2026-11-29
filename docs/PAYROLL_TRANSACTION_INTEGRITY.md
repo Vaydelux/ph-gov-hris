@@ -1,0 +1,15 @@
+# Payroll transaction integrity hardening
+
+## Finding
+The active NestJS module imports `apps/api/src/payroll.ts`. Its verification/approval transitions previously updated payroll state and wrote the audit row in separate operations. Release committed payslips, loan postings, attendance finalization and RELEASED status before attempting the audit insert. An audit database failure could therefore leave a state-changing payroll operation without its required audit record. The transition precondition was also read before the write, permitting concurrent requests to race on stale state.
+
+## Correction
+- Verify/approve state changes use a conditional update on the state that was read.
+- State transition and audit row are written in the same Prisma transaction.
+- Release reads the approved run and payroll lines inside the transaction.
+- Release uses an APPROVED → RELEASED compare-and-set; competing releases fail and roll back.
+- Payslips, loan ledger writes, attendance finalization, release state and audit insert commit or roll back together.
+- The releasing actor is recorded on loan ledger postings instead of the literal `system`.
+
+## Scope boundary
+No statutory rates, payroll formula, salary schedule, loan-priority policy, production database, Supabase settings, schema migration or bank-file behavior is changed. Unit tests use mocked Prisma transaction clients; production PostgreSQL concurrency/rollback behavior still requires a staging integration test before deployment.
