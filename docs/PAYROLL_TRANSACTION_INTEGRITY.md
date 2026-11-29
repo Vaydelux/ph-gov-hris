@@ -22,3 +22,6 @@ Prisma validation also found a type-name collision: the schema declared both `en
 
 ## Explicit employee/profile relation names
 The shared schema contains two separate unique foreign-key links between Employee and UserProfile (UserProfile.employeeId and Employee.userId). Prisma cannot infer two unnamed relations between the same models. The existing scalar columns are preserved and the two relations are explicitly named with inverse relation fields; no columns or database records are changed.
+
+## Active API compilation boundary
+The active Nest application imports the root `auth.ts` and `payroll.ts` modules. Older duplicate modules remain under `src/auth/`, `src/payroll/`, `src/hr/`, `src/talent/`, `src/money/`, and `src/prisma/`, and are not imported by `app.module.ts`. The API TypeScript project now excludes those legacy paths rather than pretending they are production code. The canonical root Prisma schema generates the client into the active API package, and Express request/response types are declared explicitly. The legacy schema under `apps/api/prisma/` remains untouched and is not used by package scripts.

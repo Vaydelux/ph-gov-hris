@@ -2,7 +2,9 @@
   "compilerOptions": {
     "module": "commonjs",
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
     "moduleResolution": "node",
     "declaration": false,
     "removeComments": true,
@@ -19,7 +21,25 @@
     "strictNullChecks": true,
     "noImplicitAny": true,
     "forceConsistentCasingInFileNames": true,
-    "paths": { "@gov-hris/contracts": ["../../packages/contracts/src/index.ts"] }
+    "paths": {
+      "@gov-hris/contracts": [
+        "../../packages/contracts/src/index.ts"
+      ]
+    }
   },
-  "include": ["src/**/*", "../../packages/contracts/src/**/*"]
+  "include": [
+    "src/**/*",
+    "../../packages/contracts/src/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "src/auth/**",
+    "src/common.ts",
+    "src/config.ts",
+    "src/hr/**",
+    "src/money/**",
+    "src/payroll/**",
+    "src/prisma/**",
+    "src/talent/**"
+  ]
 }
