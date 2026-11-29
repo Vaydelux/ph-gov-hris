@@ -107,7 +107,7 @@ export class PayrollService {
         const exists = await tx.payslip.findFirst({ where: { employeePayrollId: line.id } });
         if (!exists) {
           await tx.payslip.create({
-            data: { number: `${run.period.label.replace(/\\D/g, "")}-${(slips + 1).toString().padStart(4, "0")}`, employeePayrollId: line.id },
+            data: { number: `${run.period.label.replace(/\D/g, "")}-${(slips + 1).toString().padStart(4, "0")}`, employeePayrollId: line.id },
           });
           slips++;
         }
