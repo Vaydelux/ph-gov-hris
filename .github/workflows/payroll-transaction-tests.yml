@@ -51,3 +51,7 @@ jobs:
         run: pnpm --filter @gov-hris/api typecheck
       - name: Typecheck worker against the same generated schema
         run: pnpm --filter @gov-hris/worker typecheck
+      - name: Build API artifact
+        run: pnpm --filter @gov-hris/api build
+      - name: Build worker artifact
+        run: pnpm --filter @gov-hris/worker build

@@ -34,3 +34,6 @@ The first generated-client attempt confirmed Prisma's guard against writing into
 
 ## Worker compiler path resolution
 The first worker typecheck found its tsconfig lacked `baseUrl` while using workspace path aliases. The worker now uses the same package-local base URL convention as the API; no runtime code changes.
+
+## Build artifact qualification
+The workflow now also builds the Nest API and worker outputs after their typechecks, so CI validates both compile-time types and the actual distributable build steps. This still does not deploy either service or connect to a database/Redis instance.
