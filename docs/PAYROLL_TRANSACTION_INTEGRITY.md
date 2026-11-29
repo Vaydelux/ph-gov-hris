@@ -25,3 +25,6 @@ The shared schema contains two separate unique foreign-key links between Employe
 
 ## Active API compilation boundary
 The active Nest application imports the root `auth.ts` and `payroll.ts` modules. Older duplicate modules remain under `src/auth/`, `src/payroll/`, `src/hr/`, `src/talent/`, `src/money/`, and `src/prisma/`, and are not imported by `app.module.ts`. The API TypeScript project now excludes those legacy paths rather than pretending they are production code. The canonical root Prisma schema generates the client into the active API package, and Express request/response types are declared explicitly. The legacy schema under `apps/api/prisma/` remains untouched and is not used by package scripts.
+
+## Shared API/worker Prisma client generation
+The canonical root schema now generates API and worker clients into their respective workspace `.prisma/client` directories. Both TypeScript projects resolve `@prisma/client` through their package-local wrappers, while the shared payroll-processing source resolves through the active project's path mapping. The legacy unused worker processor file is excluded from the worker typecheck; the running worker entrypoint calls the shared `computeRun` implementation directly. The CI gate now typechecks both active API and worker projects.

@@ -9,9 +9,14 @@
 
 generator client {
   provider = "prisma-client-js"
-  // Generate into the active API package so every workspace import sees
-  // the same canonical schema instead of apps/api/prisma/schema.prisma.
-  output   = "../apps/api/node_modules/@prisma/client"
+  // Canonical API client generated from the shared root schema.
+  output   = "../apps/api/node_modules/.prisma/client"
+}
+
+generator workerClient {
+  provider = "prisma-client-js"
+  // Worker uses the same schema and version, but its own package-local runtime.
+  output   = "../apps/worker/node_modules/.prisma/client"
 }
 
 datasource db {
