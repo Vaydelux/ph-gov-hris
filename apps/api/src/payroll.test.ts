@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./platform", () => ({
-  env: { REDIS_URL: "redis://127.0.0.1:6379" },
+  env: { REDIS_URL: "redis://127.0.0.1:6379", SUPABASE_JWKS_URL: "https://example.supabase.co/auth/v1/.well-known/jwks.json" },
   PrismaService: class PrismaService {},
   writeAudit: async (prisma: any, audit: any) =>
     prisma.auditLog.create({ data: { ...audit, before: audit.before ?? undefined, after: audit.after ?? undefined } }),
