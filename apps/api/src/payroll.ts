@@ -15,6 +15,7 @@ import {
   BadRequestException, Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException, type OnModuleDestroy,
 } from "@nestjs/common";
 import { Queue } from "bullmq";
+import { Prisma } from "@prisma/client";
 import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
 import { decimalCents, lineView, periodView, runView } from "./payroll-view";
@@ -159,11 +160,26 @@ export class PayrollService implements OnModuleDestroy {
         const entries = batch.map(line => {
           const matches = byEmployee.get(line.employeeId) ?? [];
           const pinned = line.rulesUsed && typeof line.rulesUsed === "object" && !Array.isArray(line.rulesUsed) ? line.rulesUsed.loanId : null;
-          if (matches.length !== 1 || matches[0].id !== pinned || !matches[0].installment.equals(line.loan))
+          if (matches.length !== 1 || matches[0].id !== pinned || !matches[0].installment.equals(line.loan) || matches[0].balance.lt(line.loan))
             throw new ConflictException({ code: "LOAN_REVIEW_REQUIRED", message: "Payroll loan deduction requires reconciliation before release." });
           return { loanId: matches[0].id, type: "PAYROLL_PAYMENT" as const, amount: line.loan,
             refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub };
         });
+        // Apply the exact posted deduction to the stored outstanding balance in the
+        // same transaction. The conditional batch write rejects stale concurrent balances.
+        const amounts = entries.map(entry => {
+          const loan = loans.find(item => item.id === entry.loanId)!;
+          return Prisma.sql`(${entry.loanId}::uuid, ${entry.amount.toString()}::numeric, ${loan.balance.toString()}::numeric)`;
+        });
+        const applied = await tx.$executeRaw(Prisma.sql`
+          UPDATE "EmployeeLoan" AS l
+          SET balance = l.balance - v.amount,
+              status = CASE WHEN l.balance = v.amount THEN 'PAID'::"LoanStatus" ELSE l.status END
+          FROM (VALUES ${Prisma.join(amounts)}) AS v(id, amount, expected)
+          WHERE l.id = v.id AND l.status = 'ACTIVE'::"LoanStatus"
+            AND l.balance = v.expected AND l.balance >= v.amount AND l.installment = v.amount
+        `);
+        if(applied !== entries.length) throw new ConflictException({code:"LOAN_REVIEW_REQUIRED",message:"Loan balances changed during release; reconcile before retrying."});
         // Do not silently accept an already-posted ledger entry with unknown provenance.
         const inserted = await tx.loanLedgerEntry.createMany({ data: entries });
         loanPosts += inserted.count;
