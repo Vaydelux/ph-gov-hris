@@ -3,7 +3,7 @@ import type { ExecutionContext } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 
 vi.mock("./platform", () => ({
-  env: { SUPABASE_JWKS_URL: "https://example.supabase.co/auth/v1/.well-known/jwks.json" },
+  env: { SUPABASE_URL: "https://example.supabase.co", SUPABASE_JWKS_URL: "https://example.supabase.co/auth/v1/.well-known/jwks.json" },
   PrismaService: class PrismaService {},
 }));
 vi.mock("jose", () => ({
@@ -48,6 +48,7 @@ describe("authoritative authorization", () => {
     await guard.canActivate(second.ctx);
     expect(second.req.user?.permissions.has("payroll.read")).toBe(false);
     expect(findUnique).toHaveBeenCalledTimes(2);
+    expect(jwtVerify).toHaveBeenCalledWith("test", undefined, expect.objectContaining({ issuer: "https://example.supabase.co/auth/v1", audience: "authenticated", algorithms: ["RS256", "ES256"], requiredClaims: ["sub", "exp", "iat"] }));
   });
   it("rejects a disabled account immediately on its next request", async () => {
     const { findUnique, guard } = fixture();
