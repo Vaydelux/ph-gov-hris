@@ -11,19 +11,19 @@
  * preview adapter is swapped out; pages never change.
  */
 import { config } from "./config";
+import { accessToken, clearSession, signIn } from "./auth-session";
 import * as preview from "../server/api";
 import { ApiError, type PageQuery } from "./contracts";
 
 export type ApiAdapter = typeof preview;
 
 /* ================= HTTP adapter (production) ================= */
-const TOKEN_KEY = "govhris.token";
-export const getStoredToken = () => localStorage.getItem(TOKEN_KEY);
+export const getStoredToken = accessToken;
 
 async function http<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (config.misconfigured) throw new ApiError("MISCONFIGURED", config.misconfigured);
   const headers: Record<string, string> = { "Content-Type": "application/json", "X-Client": "gov-hris-web" };
-  const token = getStoredToken();
+  const token = await getStoredToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
@@ -31,7 +31,7 @@ async function http<T>(method: string, path: string, body?: unknown, signal?: Ab
   } catch {
     throw new ApiError("API_UNAVAILABLE", `The Government HRIS API is unreachable at ${config.apiUrl}. In production mode the UI never falls back to demo data — start the API (pnpm dev:api) or switch VITE_APP_MODE to preview.`);
   }
-  if (res.status === 401) { localStorage.removeItem(TOKEN_KEY); window.dispatchEvent(new CustomEvent("govhris:unauthorized")); throw new ApiError("UNAUTHORIZED", "Your session expired. Please sign in again."); }
+  if (res.status === 401) { await clearSession().catch(() => undefined); window.dispatchEvent(new CustomEvent("govhris:unauthorized")); throw new ApiError("UNAUTHORIZED", "Your session expired. Please sign in again."); }
   if (res.status === 403) throw new ApiError("FORBIDDEN", "You are not authorized to perform this action.");
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -57,13 +57,13 @@ const qs = (params?: object) => {
 const httpAdapter = {
   /* auth */
   login: async (email: string, password: string) => {
-    const r = await http<{ accessToken: string; user: Awaited<ReturnType<ApiAdapter["login"]>> }>("POST", "/auth/login", { email, password });
-    localStorage.setItem(TOKEN_KEY, r.accessToken);
-    return r.user;
+    await signIn(email, password);
+    try { return await http<Awaited<ReturnType<ApiAdapter["login"]>>>("GET", "/auth/me"); }
+    catch (error) { await clearSession().catch(() => undefined); throw error; }
   },
-  logout: async () => { localStorage.removeItem(TOKEN_KEY); await http("POST", "/auth/logout").catch(() => undefined); },
-  me: () => http<Awaited<ReturnType<ApiAdapter["me"]>>>("GET", "/auth/me"),
-  forgotPassword: (email: string) => http<string>("POST", "/auth/forgot-password", { email }),
+  logout: async () => { await clearSession(); },
+  me: async () => (await accessToken()) ? http<Awaited<ReturnType<ApiAdapter["me"]>>>("GET", "/auth/me") : null,
+  forgotPassword: async (_email: string): Promise<string> => { throw new ApiError("NOT_AVAILABLE_IN_PRODUCTION", "Contact your administrator for password recovery."); },
   previewLoginAs: async () => { throw new ApiError("FORBIDDEN", "Preview persona switching is disabled in production mode."); },
 
   /* dashboards */
