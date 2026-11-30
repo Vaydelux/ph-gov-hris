@@ -211,3 +211,12 @@ export async function retryReportDelivery(reportId: string) {
   if (config.isPreview) throw new ApiError("NOT_AVAILABLE_IN_PREVIEW", "Delivery recovery is a production worker operation.");
   return http<{ id: string; status: string }>("POST", `/reports/${encodeURIComponent(reportId)}/retry-delivery`);
 }
+
+export interface DirectoryRow { id:string; employeeNo:string; firstName:string; lastName:string; fullName:string; avatarHue:number; status:string; departmentId:string; department:string; position:string; appointmentType:string }
+export function fetchDirectory(query: {q?:string;departmentId?:string;status?:string;page?:number;pageSize?:number}) {
+  return http<{rows:DirectoryRow[];total:number;page:number;pageSize:number;departments:{id:string;name:string}[]}>("GET", "/directory"+qs(query));
+}
+export function fetchDirectoryEmployee(id:string) { return http<DirectoryRow>("GET", "/directory/"+encodeURIComponent(id)); }
+export function fetchPayrollReconciliation(id:string) {
+  return http<{balanced:boolean;evaluated:boolean;discrepancies:string[];counts:Record<string,number>;amounts:Record<string,number>}>("GET","/payroll/"+encodeURIComponent(id)+"/reconciliation");
+}
