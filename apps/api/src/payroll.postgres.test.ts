@@ -66,6 +66,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       refNo: key, employeeId: employee.id, loanTypeId: loanType.id, appliedAmount: "1000",
       termMonths: 5, installment: "200", balance: "1000", status: "ACTIVE",
     } });
+    await db.employeePayroll.update({ where: { id: line.id }, data: { rulesUsed: { loanId: loan.id } } });
     const attendance = await db.attendanceDay.create({ data: {
       employeeId: employee.id, date: day("2026-11-01"), status: "ON_TIME",
     } });
@@ -302,5 +303,25 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     } finally {
       await Promise.all(Object.values(queues).map(async queue => { await queue.obliterate({ force: true }); await queue.close(); }));
     }
+  });
+  it("rejects changed loan identity or installment and rolls back release", async () => {
+    const { run, lineId, loanId, attendanceId } = await fixture("APPROVED", true);
+    await db.employeeLoan.update({ where: { id: loanId }, data: { installment: "201" } });
+    await expect(service(db).release(run.id, actor)).rejects.toMatchObject({ response: { code: "LOAN_REVIEW_REQUIRED" } });
+    expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("APPROVED");
+    expect(await db.payslip.count({ where: { employeePayrollId: lineId } })).toBe(0);
+    expect(await db.loanLedgerEntry.count({ where: { refId: run.id } })).toBe(0);
+    expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(false);
+    expect(await auditCount(run.id, "payroll.release")).toBe(0);
+    await db.employeeLoan.update({ where: { id: loanId }, data: { installment: "200" } });
+    await db.employeePayroll.update({ where: { id: lineId }, data: { rulesUsed: { loanId: randomUUID() } } });
+    await expect(service(db).release(run.id, actor)).rejects.toMatchObject({ response: { code: "LOAN_REVIEW_REQUIRED" } });
+  });
+  it("finalizes attendance only for employees included in the released snapshot", async () => {
+    const included = await fixture("APPROVED", true);
+    const excluded = await fixture("APPROVED", true);
+    await service(db).release(included.run.id, actor);
+    expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: included.attendanceId } })).finalized).toBe(true);
+    expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: excluded.attendanceId } })).finalized).toBe(false);
   });
 });
