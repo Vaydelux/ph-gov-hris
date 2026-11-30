@@ -1,11 +1,11 @@
-import { Controller, Get } from "@nestjs/common";
+import { Controller, Get, Inject } from "@nestjs/common";
 import { env, PrismaService } from "./platform";
 
 @Controller()
 export class HealthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  /** Public liveness + dependency probe (web app diagnostic panel pings this). */
+  /** Authenticated dependency probe (web app diagnostic panel pings this). */
   @Get("health")
   async health() {
     let db: "ok" | "error" = "ok";
