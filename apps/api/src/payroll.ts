@@ -161,6 +161,7 @@ export class PayrollController {
   constructor(private readonly svc: PayrollService, private readonly prisma: PrismaService) {}
 
   @Get()
+  @RequirePermissions("payroll.read")
   overview() {
     return this.prisma.payrollPeriod.findMany({ include: { runs: true }, orderBy: { from: "desc" } });
   }
