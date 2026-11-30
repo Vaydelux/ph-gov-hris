@@ -82,3 +82,25 @@ Record evidence links, exact commit SHA, staging schema baseline, migration revi
 At commit `c5651d5385febb09be087a6be1fea6477dc2dd2e`, both the API/worker and disposable PostgreSQL jobs passed: https://github.com/Vaydelux/ph-gov-hris/actions/runs/46416339146. The CI database uses synthetic records and is newly created on the runner. This is not a migration rehearsal or evidence that statutory policy is correct.
 
 The subsequent candidate adds atomic worker claims and snapshot replacement, completed-report signing restrictions, report authorization tests, and three additional real PostgreSQL scenarios (stale delivery, rollback, concurrent computation). Qualify their exact head before citing them as passing. A queued computation transaction now has a 60-second timeout; load testing with representative synthetic employee counts and recovery of legacy stranded COMPUTING runs remain necessary. Do not silently requeue historical records. The Redis enqueue/DB transaction boundary, report generation authorization policy and full worker/storage integration still require dedicated qualification.
+
+## 6. Qualified performance and recovery baseline
+
+Exact candidate: `0a416525f5c496b034d1cee3b091c3f77f9bce12`. All five CI jobs passed: https://github.com/Vaydelux/ph-gov-hris/actions/runs/46420612706. The earlier `71b77cd` baseline passed 26 unit tests and 14 PostgreSQL/Redis integration scenarios; this candidate passed 26 unit tests and 15 integration scenarios plus three independent scale jobs.
+
+| Synthetic employees | Compute time (ms) | Prisma query events |
+| ---: | ---: | ---: |
+| 100 | 166 | 23 |
+| 500 | 245 | 39 |
+| 1000 | 349 | 59 |
+
+These are individual measurements from separate CI runners, not before/after comparisons or hosted-production performance guarantees. They use fictional employee fixtures with one attendance row each, one salary grade, synthetic contribution rules and no representative allowance/loan distribution. Snapshot counts, aggregate totals, attendance records, replay behavior and structural query budgets were asserted. Release throughput and realistic attendance density still need qualification.
+
+The worker's recovery switch `HRIS_RECONCILE_QUEUED=1` is off by default. Enable only after reviewing old queue IDs, audited queued intents, current worker deployment compatibility and the operational log. The reconciler scans at most 50 records per lane per cycle, waits at least two minutes after creation, checks both canonical and legacy job IDs, and leaves terminal/unaudited records for review. Missing eligible delivery is repaired using stable IDs. It is not an outbox, does not automatically revive stranded COMPUTING/PROCESSING or terminal runs, and does not guarantee exactly-once external side effects.
+
+## 7. Report storage lifecycle and operator inventory
+
+The subsequent candidate separates upload, metadata publication, reference verification and losing-attempt deletion. A lost upload response or unknown database commit must never trigger speculative deletion. Each upload has a fresh attempt-specific key; only a confirmed losing attempt with no generated-file reference is eligible for immediate cleanup. A failed cleanup is recorded as retained, not as a reason to regenerate a completed report.
+
+For hosted staging qualification, use a dedicated private synthetic bucket/environment with no production employee files. Confirm bucket privacy, service-side credentials, direct Data API grants/RLS and expiry behavior for signed URLs. Exercise upload, inaccessible object, simulated response loss, duplicate completion, storage failure and cleanup denial. Verify actual committed metadata and storage contents after each case. Never log signed URLs or object payloads.
+
+For legacy orphans, inventory attempt keys and object age through the Storage API, then compare against GeneratedFile.storagePath in the approved isolated database. Missing metadata is not proof that deletion is safe: exclude in-flight jobs, ambiguous commits, retained artifacts and legal holds. Use a read-only inventory and manual owner-approved remediation plan. Do not delete storage metadata via SQL or automatically delete hosted files. No hosted storage or migration was performed as part of these changes.
