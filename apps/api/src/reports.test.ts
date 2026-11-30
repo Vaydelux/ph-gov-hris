@@ -13,7 +13,7 @@ vi.mock("./platform", () => ({
 }));
 import { ReportsController } from "./reports";
 
-const actor: AuthUser = { sub: "owner", email: "", fullName: "Owner", roleCodes: [], permissions: new Set(["reports.view", "employees.read"]) };
+const actor: AuthUser = { sub: "owner", email: "", fullName: "Owner", roleCodes: ["HR_OFFICER"], permissions: new Set(["reports.view", "employees.read"]) };
 const admin: AuthUser = { ...actor, sub: "admin", permissions: new Set(["*"]) };
 
 function fixture() {
