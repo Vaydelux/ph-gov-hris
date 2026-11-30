@@ -98,6 +98,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       expect((await peer.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("APPROVED");
       expect(await peer.payslip.count({ where: { employeePayrollId: lineId } })).toBe(0);
       expect(await peer.loanLedgerEntry.count({ where: { loanId, refId: run.id } })).toBe(0);
+      expect((await peer.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("1000");
       expect((await peer.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(false);
       expect(await auditCount(run.id, "payroll.release")).toBe(0);
     } finally {
@@ -114,6 +115,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].actorId).toBe(actor.sub);
     expect(entries[0].amount.toString()).toBe("200");
+    expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("800");
     expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(true);
     expect(await auditCount(run.id, "payroll.release")).toBe(1);
   });
@@ -323,5 +325,24 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     await service(db).release(included.run.id, actor);
     expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: included.attendanceId } })).finalized).toBe(true);
     expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: excluded.attendanceId } })).finalized).toBe(false);
+  });
+  it("blocks an installment larger than the recorded balance and rolls back all release effects",async()=>{
+    const {run,lineId,loanId,attendanceId}=await fixture("APPROVED",true);
+    await db.employeeLoan.update({where:{id:loanId},data:{balance:"199.99"}});
+    await expect(service(db).release(run.id,actor)).rejects.toMatchObject({response:{code:"LOAN_REVIEW_REQUIRED"}});
+    expect((await db.payrollRun.findUniqueOrThrow({where:{id:run.id}})).status).toBe("APPROVED");
+    expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("199.99");
+    expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(0);
+    expect(await db.loanLedgerEntry.count({where:{loanId,refId:run.id}})).toBe(0);
+    expect((await db.attendanceDay.findUniqueOrThrow({where:{id:attendanceId}})).finalized).toBe(false);
+  });
+  it("posts the last exact installment once and closes the loan at zero",async()=>{
+    const {run,loanId}=await fixture("APPROVED",true);
+    await db.employeeLoan.update({where:{id:loanId},data:{balance:"200"}});
+    const outcomes=await Promise.allSettled([service(db).release(run.id,actor),service(peer).release(run.id,actor)]);
+    expect(outcomes.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const loan=await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}});
+    expect(loan.balance.toString()).toBe("0");expect(loan.status).toBe("PAID");
+    expect(await db.loanLedgerEntry.count({where:{loanId,refId:run.id}})).toBe(1);
   });
 });
