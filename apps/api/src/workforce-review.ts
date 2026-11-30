@@ -22,7 +22,8 @@ export class WorkforceReviewController{
   const p=validated(pagination,raw);
   return this.prisma.$transaction(async db=>{
    const scope=await workforceScope(db,user,"attendance");
-   const where={employee:scope,status:"PENDING" as const,requestedBy:{not:user.sub}};
+   const me=await linkedEmployee(db,user);
+   const where={employee:scope,employeeId:me?{not:me.id}:undefined,status:"PENDING" as const,requestedBy:{not:user.sub}};
    const [rows,total]=await Promise.all([db.attendanceAdjustment.findMany({where,orderBy:[{createdAt:"asc"},{id:"asc"}],skip:(p.page-1)*p.pageSize,take:p.pageSize,select:{id:true,date:true,kind:true,oldValue:true,newValue:true,employee:{select:{firstName:true,lastName:true}},attendance:{select:{finalized:true}}}}),db.attendanceAdjustment.count({where})]);
    return {rows:rows.map(({employee,attendance,...x})=>({...x,date:x.date.toISOString().slice(0,10),employeeName:employee.firstName+" "+employee.lastName,finalized:attendance?.finalized??null})),total,...p};
   },{isolationLevel:"RepeatableRead"});
@@ -51,6 +52,7 @@ export class WorkforceReviewController{
     if(!["INCOMPLETE","ON_TIME","LATE","UNDERTIME","LATE_AND_UNDERTIME"].includes(row.status)||!["CLOCK_IN","CLOCK_OUT"].includes(adj.kind))
       conflict("SCHEDULE_REVIEW","Special attendance or adjustment requires manual review.");
     if([0,6].includes(adj.date.getUTCDay())||await db.holiday.count({where:{date:adj.date}}))conflict("SCHEDULE_REVIEW","Weekend or holiday requires separate review.");
+    if(await db.leaveRequest.count({where:{employeeId:adj.employeeId,status:"APPROVED",startDate:{lte:adj.date},endDate:{gte:adj.date}}}))conflict("LEAVE_REVIEW","Approved leave overlaps this attendance date.");
     const assignments=await db.employeeScheduleAssignment.findMany({where:{employeeId:adj.employeeId,from:{lte:adj.date},OR:[{to:null},{to:{gte:adj.date}}]},include:{shift:true},take:2});
     if(assignments.length!==1)conflict("SCHEDULE_REVIEW","Exactly one effective shift assignment is required.");
     const shift=assignments[0].shift;
@@ -66,7 +68,7 @@ export class WorkforceReviewController{
    const status=input.action==="APPROVE"?"APPROVED":"REJECTED";
    const changed=await db.attendanceAdjustment.updateMany({where:{id,status:"PENDING"},data:{status,decidedBy:user.sub,decidedAt:new Date()}});
    if(changed.count!==1)conflict("INVALID_STATE","Correction changed concurrently.");
-   await writeAudit(db,{actorId:user.sub,actorName:user.fullName,action:"attendance.review_correction",entity:"AttendanceAdjustment",entityId:id,before:{status:"PENDING"},after:{status},requestId:randomUUID()});
+   await writeAudit(db,{actorId:user.sub,actorName:user.fullName,action:"attendance.review_correction",entity:"AttendanceAdjustment",entityId:id,before:{status:"PENDING"},after:{status,reviewNote:input.note},requestId:randomUUID()});
    return {id,status};
   });
  }
