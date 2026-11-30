@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { cn, fmtDateTime } from "../lib/core";
-import api from "../lib/api";
+import api, { fetchDirectory } from "../lib/api";
 import { config } from "../lib/config";
 import type { Notification, Permission } from "../lib/contracts";
 import { resetDB } from "../server/db";
@@ -55,7 +55,7 @@ const NOTIF_ICON: Record<string, LucideIcon> = { LEAVE: CalendarDays, ATTENDANCE
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { user, setUser, toast } = useApp();
   const nav = useNavigate();
-  const visible = (it: NavItem) => !it.perm || canSee(user, it.perm);
+  const visible = (it: NavItem) => (config.isPreview || ["/employees","/payroll","/payslips","/reports","/audit"].includes(it.to)) && (!it.perm || canSee(user, it.perm));
   return (
     <div className="sidebar-texture flex h-full flex-col text-white">
       <div className="px-5 pb-4 pt-5">
@@ -220,12 +220,14 @@ function GlobalSearch() {
   const ref = useClickOutside(useCallback(() => setOpen(false), []));
   useEffect(() => {
     if (q.trim().length < 2) { setResults([]); return; }
-    const t = setTimeout(() => api.globalSearch(q.trim()).then((r) => { setResults(r); setOpen(true); }).catch(() => setResults([])), 220);
-    return () => clearTimeout(t);
+    let active = true;
+    const search = () => config.isPreview ? api.globalSearch(q.trim()) : fetchDirectory({q:q.trim(),pageSize:5}).then(r=>r.rows.map(e=>({kind:"Employee" as const,id:e.id,label:e.fullName,sub:e.position,to:"/employees/"+e.id})));
+    const t = setTimeout(() => search().then((r) => { if(active) {setResults(r); setOpen(true);} }).catch(() => {if(active) setResults([]);}), 220);
+    return () => {active=false;clearTimeout(t);};
   }, [q]);
   return (
     <div className="relative hidden w-full max-w-md md:block" ref={ref}>
-      <SearchInput value={q} onChange={setQ} placeholder="Search employees, positions, jobs…  ( / )" />
+      <SearchInput value={q} onChange={setQ} placeholder={config.isPreview ? "Search employees, positions, jobs…  ( / )" : "Search authorized employee directory…"} />
       {open && results.length > 0 && (
         <div className="anim-pop absolute left-0 right-0 top-11 z-50 overflow-hidden rounded-lg border border-ink-200 bg-white shadow-lift">
           {results.map((r) => (
