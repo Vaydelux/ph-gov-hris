@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "src/**"
+      - "package.json"
+      - "tsconfig.json"
       - "apps/api/src/**"
       - "apps/api/package.json"
       - "apps/api/tsconfig.json"
@@ -168,3 +171,30 @@ jobs:
           pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
       - name: Measure real computation and check snapshot invariants
         run: pnpm --filter @gov-hris/api exec vitest run src/payroll.scale.test.ts
+
+  web:
+    name: Browser transport and Vite build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VITE_APP_MODE: preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Browser TypeScript contract check
+        run: pnpm -w typecheck
+      - name: Preview browser build
+        run: pnpm -w build
+      - name: Production transport build without credentials
+        env:
+          VITE_APP_MODE: production
+          VITE_API_URL: https://api.example.test/api/v1
+        run: pnpm -w build
