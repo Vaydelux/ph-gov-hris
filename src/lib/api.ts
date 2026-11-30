@@ -39,7 +39,7 @@ async function http<T>(method: string, path: string, body?: unknown, signal?: Ab
   try { json = text ? JSON.parse(text) : null; } catch { json = null; }
   if (!res.ok) {
     const err = json as { message?: string; code?: string; correlationId?: string } | null;
-    throw new ApiError(err?.code ?? `HTTP_${res.status}`, err?.message ?? `Request failed (${res.status}). Correlation: ${res.headers.get("x-correlation-id") ?? "—"}`);
+    throw new ApiError(err?.code ?? `HTTP_${res.status}`, err?.message ?? `Request failed (${res.status}). Correlation: ${res.headers.get("x-correlation-id") ?? "—"}`, json);
   }
   return json as T;
 }
@@ -149,7 +149,7 @@ const httpAdapter = {
   /* reports / notifications / audit / search */
   requestReport: (type: unknown, params: Record<string, string>, paramsLabel: string) => http<Unwrap<typeof preview.requestReport>>("POST", "/reports", { type, params, paramsLabel }),
   listReports: () => http<Unwrap<typeof preview.listReports>>("GET", "/reports"),
-  reportFile: (fileId: string) => http<Unwrap<typeof preview.reportFile>>("GET", `/reports/files/${fileId}`),
+  reportFile: async (_fileId: string): Promise<Unwrap<typeof preview.reportFile>> => { throw new ApiError("SIGNED_DOWNLOAD_REQUIRED", "Use the authorized report download action."); },
   myNotifications: () => http<Unwrap<typeof preview.myNotifications>>("GET", "/notifications"),
   unreadCount: () => http<number>("GET", "/notifications/unread-count"),
   markRead: (id: string) => http<void>("POST", `/notifications/${id}/read`),
@@ -195,3 +195,19 @@ const adapter: ApiAdapter = config.isPreview ? preview : productionAdapter;
 
 export default adapter;
 export { preview as previewAdapter, httpAdapter };
+
+
+/** Production downloads never use the preview text-file interface. */
+export async function getReportDownloadUrl(fileId: string): Promise<string> {
+  if (config.isPreview) throw new ApiError("PREVIEW_ONLY", "Preview files are downloaded locally.");
+  const result = await http<{ url: string; expiresInSec: number }>("GET", `/reports/files/${encodeURIComponent(fileId)}/download`);
+  const url = new URL(result.url);
+  if (url.protocol !== "https:" || url.username || url.password || (config.supabaseUrl && url.origin !== new URL(config.supabaseUrl).origin)) {
+    throw new ApiError("INVALID_DOWNLOAD", "The report download origin is not trusted.");
+  }
+  return url.href;
+}
+export async function retryReportDelivery(reportId: string) {
+  if (config.isPreview) throw new ApiError("NOT_AVAILABLE_IN_PREVIEW", "Delivery recovery is a production worker operation.");
+  return http<{ id: string; status: string }>("POST", `/reports/${encodeURIComponent(reportId)}/retry-delivery`);
+}
