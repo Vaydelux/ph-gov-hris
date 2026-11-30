@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Queue } from "bullmq";
 import type { PrismaClient } from "@prisma/client";
 import type { PayrollService } from "./payroll";
 import type { AuthUser } from "./auth";
@@ -12,10 +13,11 @@ const actor: AuthUser = {
 let db: PrismaClient;
 let peer: PrismaClient;
 let Service: typeof PayrollService;
-function service(client: PrismaClient) {
+function service(client: PrismaClient, queue?: Pick<Queue, "add">) {
   // Test actual service methods without constructing a Redis queue; none of these methods uses it.
   const instance = Object.create(Service.prototype) as PayrollService;
   Object.defineProperty(instance, "prisma", { value: client });
+  if (queue) Object.defineProperty(instance, "queue", { value: queue });
   return instance;
 }
 const day = (s: string) => new Date(s + "T00:00:00Z");
@@ -171,4 +173,51 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     await computeRun(peer, run.id);
     expect(await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } })).toEqual(lines);
   });
+  async function newPeriod() {
+    return db.payrollPeriod.create({ data: { label: randomUUID(), from: day("2026-12-01"), to: day("2026-12-31"), cutoff: day("2026-12-31") } });
+  }
+  it("serializes competing generation requests into one run and one audit", async () => {
+    const period = await newPeriod();
+    const add = vi.fn().mockResolvedValue({});
+    const [a, b] = await Promise.all([service(db, { add }).generate(period.id, actor), service(peer, { add }).generate(period.id, actor)]);
+    expect(a.id).toBe(b.id);
+    expect(await db.payrollRun.count({ where: { periodId: period.id } })).toBe(1);
+    expect(await auditCount(a.id, "payroll.queue_generate")).toBe(1);
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(add.mock.calls.every(call => call[2].jobId === "generate-" + a.id)).toBe(true);
+  });
+  it("recovers missing queue delivery by repeating the same audited generation", async () => {
+    const period = await newPeriod();
+    const add = vi.fn().mockRejectedValueOnce(new Error("Redis unavailable")).mockResolvedValue({});
+    const svc = service(db, { add });
+    await expect(svc.generate(period.id, actor)).rejects.toMatchObject({ response: { code: "QUEUE_UNAVAILABLE" } });
+    const original = await db.payrollRun.findUniqueOrThrow({ where: { idempotencyKey: "run:" + period.id } });
+    const retried = await svc.generate(period.id, actor);
+    expect(retried.id).toBe(original.id);
+    expect(await auditCount(original.id, "payroll.queue_generate")).toBe(1);
+    expect(add).toHaveBeenCalledTimes(2);
+    await db.payrollRun.update({ where: { id: original.id }, data: { status: "FAILED" } });
+    await expect(svc.generate(period.id, actor)).rejects.toMatchObject({ response: { code: "RUN_REQUIRES_REVIEW" } });
+    expect(add).toHaveBeenCalledTimes(2);
+  });
+  it("rolls back generation if the audit insert fails before queue delivery", async () => {
+    const period = await newPeriod();
+    const add = vi.fn().mockResolvedValue({});
+    const constraint = "ci_reject_generate_" + period.id.replaceAll("-", "");
+    await db.$executeRawUnsafe('ALTER TABLE "AuditLog" ADD CONSTRAINT "' + constraint + '" CHECK ("action" <> \'payroll.queue_generate\') NOT VALID');
+    try {
+      await expect(service(db, { add }).generate(period.id, actor)).rejects.toThrow();
+      expect(await db.payrollRun.count({ where: { periodId: period.id } })).toBe(0);
+      expect(add).not.toHaveBeenCalled();
+    } finally { await db.$executeRawUnsafe('ALTER TABLE "AuditLog" DROP CONSTRAINT "' + constraint + '"'); }
+  });
+  it("rejects invalid and closed periods before delivering anything", async () => {
+    const period = await newPeriod();
+    await db.payrollPeriod.update({ where: { id: period.id }, data: { closed: true } });
+    const add = vi.fn().mockResolvedValue({});
+    await expect(service(db, { add }).generate("invalid", actor)).rejects.toMatchObject({ response: { code: "INVALID_PERIOD" } });
+    await expect(service(db, { add }).generate(period.id, actor)).rejects.toMatchObject({ response: { code: "PERIOD_CLOSED" } });
+    expect(add).not.toHaveBeenCalled();
+  });
+
 });
