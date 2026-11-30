@@ -263,6 +263,18 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       expect((await request("/operations/queue-intents",a)).status).toBe(403);
       const operations=await request<{source:string;payroll:Record<string,number>}>("/operations/queue-intents",admin);
       expect(operations.status).toBe(200);expect(operations.data.source).toBe("DATABASE_INTENTS");expect(operations.data.payroll.RELEASED).toBeGreaterThanOrEqual(1);
+      expect((await request("/operations/queue-health",a)).status).toBe(403);
+      const probe=await request<{status:string;queues:Record<string,Record<string,number>>}>("/operations/queue-health",admin);
+      expect(probe.status).toBe(200);expect(probe.data.status).toBe("ok");expect(Object.keys(probe.data.queues).sort()).toEqual(["dlq","payroll","reports"]);
+      const existingType=await db.leaveType.findFirstOrThrow();
+      await db.leavePolicy.create({data:{leaveTypeId:existingType.id,employeeClass:"ALL",annualDays:10,effectiveFrom:day("2026-01-01")}});
+      const ownEntitlement=await request<{rows:{id:string;balanceDaysH:number|null;evaluable:boolean}[]}>("/workforce/review/leave-entitlement",a);
+      expect(ownEntitlement.status).toBe(200);expect(ownEntitlement.data.rows.find(x=>x.id===existingType.id)).toMatchObject({evaluable:true,balanceDaysH:1000});
+      const otherEntitlement=await request<{rows:{id:string;balanceDaysH:number|null}[]}>("/workforce/review/leave-entitlement",await token(other));
+      expect(otherEntitlement.data.rows.find(x=>x.id===existingType.id)?.balanceDaysH).toBeNull();
+      expect((await request("/workforce/review/loan-inventory",a)).status).toBe(403);
+      const inventory=await request<{total:number;rows:{issues:string[]}[]}>("/workforce/review/loan-inventory",admin);
+      expect(inventory.status).toBe(200);expect(inventory.data.total).toBe(1);expect(inventory.data.rows[0].issues).toContain("OPENING_BALANCE_UNVERIFIED");
       const locked=await db.attendanceAdjustment.findFirstOrThrow({where:{employeeId}});
       expect((await request("/workforce/review/corrections/"+locked.id,a,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(403);
       expect((await request("/workforce/review/corrections/"+locked.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
