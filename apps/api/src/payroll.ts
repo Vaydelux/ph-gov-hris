@@ -12,7 +12,7 @@
  *    a separate reversal workflow (never plain CRUD).
  */
 import {
-  Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post,
+  Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException,
 } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
@@ -37,24 +37,41 @@ export class PayrollService {
   readonly queue = createPayrollQueue();
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  /** Idempotent: the unique idempotencyKey guarantees one live run per period. */
+  /** Persist the run and audit together. A repeat request repairs a missing enqueue. */
   async generate(periodId: string, actor: AuthUser) {
-    const period = await this.prisma.payrollPeriod.findUnique({ where: { id: periodId } });
-    if (!period) throw new NotFoundException({ code: "NOT_FOUND", message: "Payroll period not found." });
-    if (period.closed) throw new ConflictException({ code: "PERIOD_CLOSED", message: "Period is closed." });
     const key = `run:${periodId}`;
-    const existing = await this.prisma.payrollRun.findUnique({ where: { idempotencyKey: key } });
-    if (existing && !["CANCELLED", "FAILED"].includes(existing.status)) return existing;
-
-    const run = await this.prisma.payrollRun.create({
-      data: { periodId, status: "QUEUED", idempotencyKey: key, stage: "Queued", createdBy: actor.sub, log: ["Queued for worker"] },
+    const run = await this.prisma.$transaction(async (tx) => {
+      const period = await tx.payrollPeriod.findUnique({ where: { id: periodId } });
+      if (!period) throw new NotFoundException({ code: "NOT_FOUND", message: "Payroll period not found." });
+      if (period.closed) throw new ConflictException({ code: "PERIOD_CLOSED", message: "Period is closed." });
+      // Serialize creation per period. The unique key remains the final invariant.
+      // Prisma's parameterized tag keeps the user-supplied UUID out of SQL syntax.
+      await tx.$queryRaw`SELECT id FROM "PayrollPeriod" WHERE id = ${periodId}::uuid FOR UPDATE`;
+      const existing = await tx.payrollRun.findUnique({ where: { idempotencyKey: key } });
+      if (existing) {
+        if (["CANCELLED", "FAILED"].includes(existing.status))
+          throw new ConflictException({ code: "RUN_REQUIRES_REVIEW", message: "Existing failed or cancelled run requires operator review." });
+        return existing;
+      }
+      const created = await tx.payrollRun.create({
+        data: { periodId, status: "QUEUED", idempotencyKey: key, stage: "Queued", createdBy: actor.sub, log: ["Queued for worker"] },
+      });
+      await writeAudit(tx, {
+        actorId: actor.sub, actorName: actor.fullName, action: "payroll.queue_generate",
+        entity: "PayrollRun", entityId: created.id, after: { period: period.label }, requestId: `${Date.now()}`,
+      });
+      return created;
     });
-    await this.queue.add("payroll.generate", { runId: run.id }, { jobId: `generate:${run.id}` }); // jobId => idempotent enqueue
-    await writeAudit(this.prisma, {
-      actorId: actor.sub, actorName: actor.fullName, action: "payroll.queue_generate",
-      entity: "PayrollRun", entityId: run.id, after: { period: period.label }, requestId: `${Date.now()}`,
-    });
-    structuredLog("info", "payroll.queued", { runId: run.id });
+    if (run.status === "QUEUED") {
+      try {
+        await this.queue.add("payroll.generate", { runId: run.id }, { jobId: `generate-${run.id}` });
+      } catch {
+        // A database transaction cannot atomically commit with Redis. Keep the
+        // audited queued intent and permit a repeat request to repair delivery.
+        throw new ServiceUnavailableException({ code: "QUEUE_UNAVAILABLE", message: "Run saved. Retry generation to resume delivery." });
+      }
+      structuredLog("info", "payroll.queued", { runId: run.id });
+    }
     return run;
   }
 
