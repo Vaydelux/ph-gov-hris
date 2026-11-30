@@ -128,7 +128,7 @@ export class PayrollService {
       if (changed.count !== 1) {
         throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while release was being applied. Refresh and retry." });
       }
-      const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true } });
+      const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, rulesUsed: true } });
       // The unique run ID makes numbers stable across retries and overlapping period labels.
       const existingSlips = await tx.payslip.findMany({ where: { payroll: { runId } }, select: { employeePayrollId: true } });
       const seen = new Set(existingSlips.map(s => s.employeePayrollId));
@@ -155,7 +155,8 @@ export class PayrollService {
         }
         const entries = batch.map(line => {
           const matches = byEmployee.get(line.employeeId) ?? [];
-          if (matches.length !== 1 || !matches[0].installment.equals(line.loan))
+          const pinned = line.rulesUsed && typeof line.rulesUsed === "object" && !Array.isArray(line.rulesUsed) ? line.rulesUsed.loanId : null;
+          if (matches.length !== 1 || matches[0].id !== pinned || !matches[0].installment.equals(line.loan))
             throw new ConflictException({ code: "LOAN_REVIEW_REQUIRED", message: "Payroll loan deduction requires reconciliation before release." });
           return { loanId: matches[0].id, type: "PAYROLL_PAYMENT" as const, amount: line.loan,
             refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub };
