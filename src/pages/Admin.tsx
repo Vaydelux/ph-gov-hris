@@ -1,13 +1,13 @@
 import { Activity, Bell, Building2, CalendarDays, CheckCircle2, Database, Download, FileBarChart, Globe, KeyRound, Plus, ScrollText, Server, ShieldCheck, Trash2, Users, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import api from "../lib/api";
+import api, { getReportDownloadUrl, retryReportDelivery } from "../lib/api";
 import { config } from "../lib/config";
 import { downloadText, fmtDateMed, fmtDateTime, num, php, titleCase, todayISO } from "../lib/core";
 import type { ReportType, Role } from "../lib/contracts";
 import { roleMatrix } from "../server/rbac";
 import { resetDB } from "../server/db";
-import { useApi, useApp } from "../state/store";
+import { canSee, useApi, useApp } from "../state/store";
 import { Button, Card, ConfirmDialog, DataTable, Field, Input, InfoNote, KPI, Modal, PageHeader, Pager, ProgressBar, SearchInput, Select, SectionLabel, StatusChip, Tag, type Col } from "../components/ui";
 
 /* ================= REPORTS ================= */
@@ -21,14 +21,16 @@ const REPORT_TYPES: Array<{ type: ReportType; label: string; desc: string }> = [
   { type: "LOAN_LEDGER", label: "Loan Ledger", desc: "Authoritative ledger for a single loan" },
 ];
 export function ReportsPage() {
-  const { toast } = useApp();
-  const [type, setType] = useState<ReportType>("PAYROLL_REGISTER");
+  const { user, toast } = useApp();
+  const [type, setType] = useState<ReportType>(config.isPreview ? "PAYROLL_REGISTER" : "EMPLOYEE_LIST");
+  const availableTypes = config.isPreview ? REPORT_TYPES : REPORT_TYPES.filter(t => t.type === "EMPLOYEE_LIST" && canSee(user, "employees.read"));
+  const [requesting, setRequesting] = useState(false);
   const [p1, setP1] = useState("");
   const [ym, setYm] = useState(todayISO().slice(0, 7));
   const reports = useApi(() => api.listReports(), []);
-  const runs = useApi(() => api.payrollOverview().then((o) => o.runs).catch(() => []), []);
-  const emps = useApi(() => api.listEmployees({ pageSize: 100 }).catch(() => ({ rows: [] as Array<{ id: string; lastName: string; firstName: string }> })), []);
-  const loans = useApi(() => api.listLoans({ pageSize: 50 }).catch(() => ({ rows: [] as Array<{ id: string; refNo: string }> })), []);
+  const runs = useApi(() => api.payrollOverview().then((o) => o.runs).catch(() => []), [], { enabled: config.isPreview });
+  const emps = useApi(() => api.listEmployees({ pageSize: 100 }).catch(() => ({ rows: [] as Array<{ id: string; lastName: string; firstName: string }> })), [], { enabled: config.isPreview });
+  const loans = useApi(() => api.listLoans({ pageSize: 50 }).catch(() => ({ rows: [] as Array<{ id: string; refNo: string }> })), [], { enabled: config.isPreview });
 
   useEffect(() => {
     if (type === "PAYROLL_REGISTER" || type === "REMITTANCE") setP1(runs.data?.[0]?.id ?? "");
@@ -49,8 +51,11 @@ export function ReportsPage() {
     if (needsLoan) { params.loanId = p1; label = loans.data?.rows.find((l) => l.id === p1)?.refNo ?? p1; }
     if (needsYm && !needsEmp) { params.ym = ym; label = ym; }
     if ((needsRun || needsEmp || needsLoan) && !p1) { toast("Pick a parameter", "error"); return; }
-    try { await api.requestReport(type, params, label || "Full scope"); toast("Report queued", "info", "The worker will notify you when the file is ready."); reports.reload(); }
+    if (!availableTypes.some(t => t.type === type)) { toast("Report type is not available for your current access", "error"); return; }
+    setRequesting(true);
+    try { await api.requestReport(type, params, label || "Full scope"); toast("Report queued", "info", "The worker will notify you when the file is ready."); }
     catch (e) { toast(e instanceof Error ? e.message : "Failed", "error"); }
+    finally { setRequesting(false); reports.reload(); }
   };
   type RepRow = NonNullable<typeof reports.data>[number];
   const cols: Col<RepRow>[] = [
@@ -64,10 +69,26 @@ export function ReportsPage() {
       key: "act", label: "", align: "right",
       render: (x) => x.status === "DONE" && x.file ? (
         <Button size="sm" variant="subtle" icon={Download} onClick={async () => {
-          const f = await api.reportFile(x.file!.id);
-          downloadText(f.name, f.content, f.mime);
-        }}>Download</Button>
-      ) : x.status === "FAILED" ? <Tag tone="red">Retry available</Tag> : null,
+          try {
+            if (config.isPreview) {
+              const f = await api.reportFile(x.file!.id);
+              downloadText(f.name, f.content, f.mime);
+            } else {
+              const url = await getReportDownloadUrl(x.file!.id);
+              // Do not attach API bearer tokens or persist signed URLs.
+              const link = document.createElement("a");
+              link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.referrerPolicy = "no-referrer";
+              document.body.appendChild(link); link.click(); link.remove();
+            }
+          } catch (e) { toast(e instanceof Error ? e.message : "Download failed", "error"); }
+        }}>{config.isPreview ? "Download" : "Open file"}</Button>
+      ) : !config.isPreview && x.status === "QUEUED" ? (
+        <Button size="sm" variant="subtle" onClick={async () => {
+          try { await retryReportDelivery(x.id); toast("Delivery requested", "info"); }
+          catch (e) { toast(e instanceof Error ? e.message : "Delivery unavailable", "error"); }
+          finally { reports.reload(); }
+        }}>Retry delivery</Button>
+      ) : x.status === "FAILED" ? <Tag tone="red">Review required</Tag> : null,
     },
   ];
   return (
@@ -79,7 +100,7 @@ export function ReportsPage() {
           <div className="space-y-3.5">
             <Field label="Report type" required>
               <Select value={type} onChange={(e) => setType(e.target.value as ReportType)}>
-                {REPORT_TYPES.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
+                {availableTypes.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
               </Select>
             </Field>
             <p className="rounded-md bg-ink-50 px-3 py-2 text-[11.5px] text-ink-500">{REPORT_TYPES.find((t) => t.type === type)?.desc}</p>
@@ -108,7 +129,8 @@ export function ReportsPage() {
               </Field>
             )}
             {needsYm && <Field label="Month" required><Input type="month" value={ym} onChange={(e) => setYm(e.target.value)} /></Field>}
-            <Button className="w-full" onClick={request}>Queue report</Button>
+            <Button className="w-full" onClick={request} loading={requesting} disabled={!availableTypes.length}>Queue report</Button>
+            {!config.isPreview && <InfoNote>Employee-list exports are available with employee-read access. Other report types require a qualified renderer and selection workflow.</InfoNote>}
             <InfoNote>Production pipeline: Puppeteer (PDF) + ExcelJS (XLSX) in the worker, private Supabase Storage, expiring signed-URL downloads.</InfoNote>
           </div>
         </Card>
