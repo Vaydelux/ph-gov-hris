@@ -76,7 +76,7 @@ describe("report download authorization", () => {
   it("lists only the requesting user's reports", async () => {
     const { controller, prisma } = fixture();
     await controller.list(actor);
-    expect(prisma.reportRun.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { requestedBy: actor.sub } }));
+    expect(prisma.reportRun.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { requestedBy: actor.sub, type: { in: ["EMPLOYEE_LIST"] } } }));
   });
   it("rejects unsupported report types and unexpected params before database access", async () => {
     const { controller, transaction } = fixture();
@@ -118,5 +118,17 @@ describe("report download authorization", () => {
     mocks.add.mockRejectedValueOnce(new Error("fixture queue unavailable"));
     await expect(controller.request({ type: "EMPLOYEE_LIST", params: {}, paramsLabel: "" }, actor)).rejects.toMatchObject({ response: { code: "QUEUE_UNAVAILABLE", reportId: "report" } });
     expect(prisma.reportRun.create).toHaveBeenCalledTimes(1);
+  });
+  it("omits private storage paths and excludes capabilities the requester no longer holds", async () => {
+    const { controller, prisma } = fixture();
+    const date = new Date("2026-11-30T00:00:00Z");
+    prisma.reportRun.findMany.mockResolvedValue([{ id: "report", type: "EMPLOYEE_LIST", paramsLabel: "Full scope", status: "DONE", progress: 100, requestedBy: actor.sub, createdAt: date, completedAt: date, fileId: "file", file: { id: "file", name: "report.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", sizeBytes: 1025, createdAt: date } }] as never);
+    const [row] = await controller.list(actor);
+    expect(row.requestedByName).toBe("Owner");
+    expect(row.file).toMatchObject({ id: "file", sizeKb: 2 });
+    expect(row.file).not.toHaveProperty("storagePath");
+    expect(prisma.reportRun.findMany).toHaveBeenCalledWith(expect.objectContaining({ include: { file: { select: { id: true, name: true, mime: true, sizeBytes: true, createdAt: true } } } }));
+    await controller.list({ ...actor, permissions: new Set(["reports.view"]) });
+    expect(prisma.reportRun.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { requestedBy: actor.sub, type: { in: [] } } }));
   });
 });
