@@ -11,7 +11,7 @@ import { withDeliveryDeadline } from "./queue-delivery";
 import { createClient } from "@supabase/supabase-js";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, writeAudit } from "./platform";
-import { canAccessReport, reportRequest } from "../../../packages/report-processing/src/policy";
+import { canAccessReport, reportRequest, supportedReportTypes } from "../../../packages/report-processing/src/policy";
 
 const reportConnection = new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 });
 const queue = new Queue("reports", { connection: reportConnection });
@@ -43,6 +43,10 @@ export class ReportsController implements OnModuleDestroy {
         const line = await tx.employeePayroll.findFirst({ where: { id: input.params.employeePayrollId, run: { status: "RELEASED" }, payslip: { isNot: null } }, select: { id: true } });
         if (!line) throw new NotFoundException({ code: "NOT_FOUND", message: "Released payslip not found." });
       }
+      if (input.type === "PAYROLL_REGISTER") {
+        const run = await tx.payrollRun.findFirst({where:{id:input.params.runId,status:"RELEASED"},select:{id:true}});
+        if(!run) throw new NotFoundException({code:"NOT_FOUND",message:"Released payroll run not found."});
+      }
       const created = await tx.reportRun.create({
         data: { type: input.type, params: input.params, paramsLabel: input.paramsLabel, requestedBy: user.sub },
       });
@@ -68,7 +72,7 @@ export class ReportsController implements OnModuleDestroy {
   @Get()
   @RequirePermissions("reports.view")
   async list(@CurrentUser() user: AuthUser) {
-    const types = ["EMPLOYEE_LIST", "PAYSLIP"].filter(type => canAccessReport(user.permissions, user.roleCodes, type));
+    const types = supportedReportTypes.filter(type => canAccessReport(user.permissions, user.roleCodes, type));
     const rows = await this.prisma.reportRun.findMany({
       where: { requestedBy: user.sub, type: { in: types } }, orderBy: { createdAt: "desc" }, take: 50,
       include: { file: { select: { id: true, name: true, mime: true, sizeBytes: true, createdAt: true } } },
