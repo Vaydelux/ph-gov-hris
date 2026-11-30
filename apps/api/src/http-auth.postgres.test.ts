@@ -209,6 +209,45 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect((await request("/directory/"+otherEmployee.employeeId,a)).status).toBe(404);
     await db.userRole.deleteMany({where:{userId:owner,roleId:supervisor.id}});
   });
+  it("isolates workforce attendance, leave, and loan records and protects pending changes",async()=>{
+    const a=await token(owner),b=await token(other);
+    const ownerEmployee=(await db.employeePayroll.findUniqueOrThrow({where:{id:ownerLine}})).employeeId;
+    const otherEmployee=(await db.employeePayroll.findUniqueOrThrow({where:{id:otherLine}})).employeeId;
+    const tag=randomUUID();
+    const at=await db.attendanceDay.create({data:{employeeId:ownerEmployee,date:day("2026-11-15"),status:"INCOMPLETE",clockIn:480}});
+    const foreign=await db.attendanceDay.create({data:{employeeId:otherEmployee,date:day("2026-11-15"),status:"ON_TIME",finalized:true}});
+    const own=await request<{rows:{id:string}[]}>("/workforce/attendance?month=2026-11&mine=false",a);
+    expect(own.status).toBe(200);expect(own.data.rows.map(x=>x.id)).toEqual([at.id]);
+    expect((await request("/workforce/attendance?month=2026-99",a)).status).toBe(400);
+    const body={kind:"CLOCK_OUT",time:"17:00",reason:"Synthetic correction"};
+    expect((await request("/workforce/attendance/"+foreign.id+"/correction",a,"POST",body)).status).toBe(404);
+    expect((await request("/workforce/attendance/"+foreign.id+"/correction",b,"POST",body)).status).toBe(409);
+    const results=await Promise.all([request("/workforce/attendance/"+at.id+"/correction",a,"POST",body),request("/workforce/attendance/"+at.id+"/correction",a,"POST",body)]);
+    expect(results.map(x=>x.status).sort()).toEqual([201,409]);
+    expect(await db.attendanceAdjustment.count({where:{attendanceId:at.id}})).toBe(1);
+    expect((await db.attendanceDay.findUniqueOrThrow({where:{id:at.id}})).clockOut).toBeNull();
+    const type=await db.leaveType.create({data:{code:tag,name:"Synthetic",annualDays:10}});
+    const leave=await db.leaveRequest.create({data:{employeeId:ownerEmployee,leaveTypeId:type.id,startDate:day("2026-12-01"),endDate:day("2026-12-01"),workingDays:1,reason:"Private fixture"}});
+    await db.leaveLedgerEntry.create({data:{employeeId:ownerEmployee,leaveTypeId:type.id,type:"CREDIT",daysH:1000,memo:"Fixture",actorId:officer}});
+    expect((await request<{rows:{id:string}[]}>("/workforce/leave?mine=false",b)).data.rows).toEqual([]);
+    const list=await request<{rows:{id:string}[]}>("/workforce/leave",a);
+    expect(list.data.rows[0].id).toBe(leave.id);expect(list.data.rows[0]).not.toHaveProperty("reason");
+    expect((await request("/workforce/leave/"+leave.id+"/cancel",b,"POST")).status).toBe(404);
+    expect((await request("/workforce/leave/"+leave.id+"/cancel",a,"POST")).status).toBe(201);
+    expect((await request("/workforce/leave/"+leave.id+"/cancel",a,"POST")).status).toBe(409);
+    expect(await db.leaveLedgerEntry.count({where:{employeeId:ownerEmployee}})).toBe(1);
+    expect((await request<{rows:{daysH:number}[]}>("/workforce/leave/ledger",a)).data.rows[0].daysH).toBe(1000);
+    const loanType=await db.loanType.create({data:{code:tag,name:"Synthetic",maxAmount:"1000",maxTermMonths:10}});
+    const loan=await db.employeeLoan.create({data:{employeeId:ownerEmployee,loanTypeId:loanType.id,refNo:tag,appliedAmount:"1000",balance:"800",installment:"100",termMonths:10,status:"ACTIVE"}});
+    await db.loanLedgerEntry.create({data:{loanId:loan.id,type:"PAYROLL_PAYMENT",amount:"200",refType:"SYSTEM",memo:"Fixture",actorId:officer}});
+    expect((await request<{rows:{balanceCents:number}[]}>("/workforce/loans",a)).data.rows[0].balanceCents).toBe(80000);
+    expect((await request("/workforce/loans/"+loan.id+"/ledger?mine=false",b)).status).toBe(404);
+    expect((await request<{rows:{amountCents:number}[]}>("/workforce/loans/"+loan.id+"/ledger",a)).data.rows[0].amountCents).toBe(20000);
+    expect((await request<{activeLoans:number}>("/workforce/summary",a)).data.activeLoans).toBe(1);
+    expect((await request<{activeLoans:number}>("/workforce/summary",b)).data.activeLoans).toBe(0);
+    expect(await db.auditLog.count({where:{entityId:leave.id,action:"leave.cancel_pending"}})).toBe(1);
+    // Remove synthetic attendance rows so the earlier released payroll fixture remains consistent for subsequent browser tests.
+  });
   it("returns bounded audit metadata without exposing raw mutation payloads", async () => {
     const audit = await db.auditLog.create({data:{actorId:officer,actorName:"Fixture",action:"fixture.review",entity:"PayrollRun",entityId:runId,requestId:randomUUID(),before:{privateValue:"fixture-secret"},after:{privateValue:"fixture-new"}}});
     const access = await token(officer);
