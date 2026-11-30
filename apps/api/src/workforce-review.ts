@@ -6,6 +6,7 @@ import { PrismaService,writeAudit } from "./platform";
 import { has,linkedEmployee,workforceScope } from "./workforce-scope";
 import { processAttendance } from "@gov-hris/contracts";
 import { diagnoseLoan } from "./loan-reconciliation";
+import { diagnoseLeave } from "./leave-entitlement";
 
 const uuid=z.string().uuid();
 const decision=z.object({action:z.enum(["APPROVE","REJECT"]),note:z.string().trim().min(5).max(500)}).strict();
@@ -93,6 +94,31 @@ export class WorkforceReviewController{
    await writeAudit(db,{actorId:user.sub,actorName:user.fullName,action:"leave.review",entity:"LeaveRequest",entityId:id,before:{status:row.status},after:{status,stage},requestId:randomUUID()});
    return {id,status};
   });
+ }
+ @Get("leave-entitlement")
+ async entitlement(@CurrentUser()user:AuthUser){
+  return this.prisma.$transaction(async db=>{
+   const me=await linkedEmployee(db,user);
+   if(!me) return {asOf:new Date().toISOString().slice(0,10),rows:[]};
+   const employee=await db.employee.findUniqueOrThrow({where:{id:me.id},select:{appointmentType:true}});
+   const asOf=new Date();asOf.setUTCHours(0,0,0,0);
+   const types=await db.leaveType.findMany({where:{active:true},select:{id:true,name:true,code:true,requiresDoc:true,policies:{where:{effectiveFrom:{lte:asOf}},take:1001}},orderBy:{code:"asc"},take:101});
+   if(types.length>100)conflict("POLICY_REVIEW","Too many leave types for bounded diagnostic.");
+   const entries=await db.leaveLedgerEntry.findMany({where:{employeeId:me.id,at:{lte:new Date()}},select:{leaveTypeId:true,type:true,daysH:true,refId:true},take:10001});
+   if(entries.length>10000||types.some(t=>t.policies.length>1000))conflict("LEDGER_REVIEW","Diagnostic history exceeds bounded limit.");
+   return {asOf:asOf.toISOString().slice(0,10),rows:types.map(t=>({id:t.id,name:t.name,code:t.code,requiresDoc:t.requiresDoc,...diagnoseLeave(employee.appointmentType,asOf,t.policies,entries.filter(e=>e.leaveTypeId===t.id))}))};
+  },{isolationLevel:"RepeatableRead"});
+ }
+ @Get("loan-inventory")
+ async loanInventory(@Query()raw:unknown,@CurrentUser()user:AuthUser){
+  if(!has(user,"loans.manage"))throw new ForbiddenException();
+  const p=validated(pagination.extend({pageSize:z.coerce.number().int().min(1).max(20).default(20)}),raw);
+  return this.prisma.$transaction(async db=>{
+   const scope=await workforceScope(db,user,"loan");
+   const where={employee:scope,status:{in:["ACTIVE","PAID"] as ("ACTIVE"|"PAID")[]}};
+   const [loans,total]=await Promise.all([db.employeeLoan.findMany({where,orderBy:{id:"asc"},skip:(p.page-1)*p.pageSize,take:p.pageSize,select:{id:true,refNo:true,status:true,balance:true,ledger:{take:1001,select:{type:true,amount:true,refType:true,refId:true}}}}),db.employeeLoan.count({where})]);
+   return {total,...p,rows:loans.map(l=>({id:l.id,refNo:l.refNo,status:l.status,...(l.ledger.length>1000?{evaluable:false,balanced:false,expectedCents:null,recordedCents:null,issues:["LEDGER_LIMIT"],entryCount:l.ledger.length}:diagnoseLoan(l.balance,l.status,l.ledger))}))};
+  },{isolationLevel:"RepeatableRead"});
  }
  @Get("loans/:id")
  async loan(@Param("id")id:string,@CurrentUser()user:AuthUser){
