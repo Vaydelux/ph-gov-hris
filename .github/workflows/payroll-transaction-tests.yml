@@ -143,6 +143,10 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
       DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
       NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
       HRIS_POSTGRES_TEST: "1"
       HRIS_SCALE_SIZE: "${{ matrix.employees }}"
     steps:
