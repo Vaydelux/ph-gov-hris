@@ -52,10 +52,11 @@ const payrollWorker = new Worker(
   async (job) => {
     if (job.name !== "payroll.generate") return;
     const { runId } = job.data as { runId: string };
+    const started=performance.now();
     log("payroll.start", { runId, attempt: job.attemptsMade + 1 });
     try {
       await computeRun(prisma, runId); // same authoritative code path as the API slice
-      log("payroll.done", { runId });
+      log("payroll.done", { runId, durationMs:Math.round(performance.now()-started) });
     } catch (err) {
       await prisma.payrollRun.updateMany({ where: { id: runId, status: "QUEUED" }, data: { status: job.attemptsMade + 1 >= (job.opts.attempts ?? 3) ? "FAILED" : "QUEUED", error: "Payroll computation failed", log: { push: "Payroll computation failed; inspect restricted worker logs" } } }).catch(() => undefined);
       throw err; // BullMQ retries with exponential backoff (queue defaultJobOptions)
@@ -70,6 +71,7 @@ const reportsWorker = new Worker(
   "reports",
   async (job) => {
     if (job.name !== "report.generate") return;
+    const started=performance.now();
     const { reportId } = job.data as { reportId: string };
     const run = await prisma.reportRun.findUnique({ where: { id: reportId } });
     if (!run || !["QUEUED", "PROCESSING"].includes(run.status)) return;
@@ -169,7 +171,7 @@ const reportsWorker = new Worker(
       log("report.duplicate_attempt", { reportId, disposition: result });
       return;
     }
-    log("report.done", { reportId });
+    log("report.done", { reportId, durationMs:Math.round(performance.now()-started), artifactBytes:buffer.byteLength });
   },
   { connection, concurrency: 2 },
 );
@@ -215,11 +217,27 @@ function scheduleRecovery() {
 }
 scheduleRecovery();
 
+// Shared freshness signal: at least one worker process reached its event loop
+// and Redis. It is not a job-delivery guarantee or a worker census.
+const heartbeatConnection=new IORedis(env.REDIS_URL,{maxRetriesPerRequest:1,enableOfflineQueue:false,connectTimeout:2000,commandTimeout:2000});
+heartbeatConnection.on("error",dependencyError("heartbeat"));
+let heartbeatInFlight=false;
+async function heartbeat(){
+  if(shuttingDown||heartbeatInFlight||heartbeatConnection.status!=="ready"||connection.status!=="ready"||!payrollWorker.isRunning()||!reportsWorker.isRunning())return;
+  heartbeatInFlight=true;
+  try{await heartbeatConnection.set("hris:worker:heartbeat:v1",String(Date.now()),"EX",45);}
+  catch{log("heartbeat.write_failed");}
+  finally{heartbeatInFlight=false;}
+}
+const heartbeatTimer=setInterval(()=>void heartbeat(),10000);
+heartbeatConnection.on("ready",()=>void heartbeat());
 let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   stopRecovery = true;
+  clearInterval(heartbeatTimer);
+  heartbeatConnection.disconnect();
   if (recoveryTimer) clearTimeout(recoveryTimer);
   recoveryConnection?.disconnect();
   await recoveryInFlight;
