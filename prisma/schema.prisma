@@ -160,7 +160,7 @@ model UserProfile {
   email       String    @unique
   fullName    String
   active      Boolean   @default(true)
-  employeeId   String?   @unique
+  employeeId   String?   @unique @db.Uuid
   employee     Employee? @relation("ProfileEmployee", fields: [employeeId], references: [id])
   employeeUser Employee? @relation("EmployeeUser")
   roles        UserRole[]
@@ -262,7 +262,7 @@ model Position {
 model Employee {
   id              String           @id @default(uuid()) @db.Uuid
   employeeNo      String           @unique
-  userId          String?          @unique
+  userId          String?          @unique @db.Uuid
   user            UserProfile?     @relation("EmployeeUser", fields: [userId], references: [id])
   linkedProfile   UserProfile?     @relation("ProfileEmployee")
   firstName       String
