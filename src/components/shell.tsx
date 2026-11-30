@@ -55,7 +55,7 @@ const NOTIF_ICON: Record<string, LucideIcon> = { LEAVE: CalendarDays, ATTENDANCE
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { user, setUser, toast } = useApp();
   const nav = useNavigate();
-  const visible = (it: NavItem) => (config.isPreview || ["/employees","/payroll","/payslips","/reports","/audit"].includes(it.to)) && (!it.perm || canSee(user, it.perm));
+  const visible = (it: NavItem) => (config.isPreview || ["/dashboard","/employees","/attendance","/leave","/payroll","/payslips","/loans","/reports","/audit"].includes(it.to)) && (!it.perm || (!config.isPreview && it.to==="/attendance") || canSee(user, it.perm));
   return (
     <div className="sidebar-texture flex h-full flex-col text-white">
       <div className="px-5 pb-4 pt-5">
