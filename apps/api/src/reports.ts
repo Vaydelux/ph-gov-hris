@@ -4,7 +4,7 @@
  * files land in PRIVATE Supabase Storage, downloads use short-lived signed
  * URLs issued by this API after an authorization check.
  */
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, ServiceUnavailableException, type OnModuleDestroy } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
@@ -13,11 +13,13 @@ import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, writeAudit } from "./platform";
 import { canGenerateReport, reportRequest } from "../../../packages/report-processing/src/policy";
 
-const queue = new Queue("reports", { connection: new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 }) });
+const reportConnection = new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 });
+const queue = new Queue("reports", { connection: reportConnection });
 const storage = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
 
 @Controller("reports")
-export class ReportsController {
+export class ReportsController implements OnModuleDestroy {
+  async onModuleDestroy() { try { await queue.close(); } finally { reportConnection.disconnect(); } }
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   private async enqueue(id: string) {
