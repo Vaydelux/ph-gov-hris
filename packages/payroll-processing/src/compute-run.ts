@@ -10,7 +10,8 @@
  *  - stores resolved rule ids in EmployeePayroll.rulesUsed (reproducibility)
  *  - money handled as integer centavos; Decimal only at the Prisma boundary
  */
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient, Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 import { computePayroll, resolveEffectiveRule, stepSalaryCents } from "@gov-hris/contracts";
 
 const cents = (d: { toString(): string }) => Math.round(Number(d) * 100);
@@ -60,7 +61,32 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       },
     });
 
+    // Fetch each distinct salary schedule/grade once; avoid one lookup per employee.
+    const keys = new Map(employees.map(e => [e.scheduleId + ":" + e.salaryGrade, { scheduleId: e.scheduleId, grade: e.salaryGrade }]));
+    const grades = new Map<string, number>();
+    const gradeKeys = [...keys.values()];
+    for (let offset = 0; offset < gradeKeys.length; offset += 200) {
+      const found = await tx.salaryGrade.findMany({
+        where: { OR: gradeKeys.slice(offset, offset + 200) }, include: { steps: { where: { step: 1 } } },
+      });
+      for (const grade of found) {
+        const step = grade.steps[0];
+        if (step) grades.set(grade.scheduleId + ":" + grade.grade, cents(step.rate));
+      }
+    }
     let gross = 0; let deduct = 0; let net = 0;
+    const lines: Prisma.EmployeePayrollCreateManyInput[] = [];
+    const earnings: Prisma.PayrollEarningCreateManyInput[] = [];
+    const deductions: Prisma.PayrollDeductionCreateManyInput[] = [];
+    const attendance: Prisma.PayrollAttendanceSnapshotCreateManyInput[] = [];
+    async function flush() {
+      if (!lines.length) return;
+      await tx.employeePayroll.createMany({ data: lines });
+      for (let i = 0; i < earnings.length; i += 500) await tx.payrollEarning.createMany({ data: earnings.slice(i, i + 500) });
+      for (let i = 0; i < deductions.length; i += 500) await tx.payrollDeduction.createMany({ data: deductions.slice(i, i + 500) });
+      await tx.payrollAttendanceSnapshot.createMany({ data: attendance });
+      lines.length = earnings.length = deductions.length = attendance.length = 0;
+    }
     // Existing queued snapshots may contain dependent rows from older attempts.
     // Payslips are deliberately not deleted: their restrictive FK protects released evidence.
     const oldLines = await tx.employeePayroll.findMany({ where: { runId }, select: { id: true } });
@@ -73,11 +99,8 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       await tx.employeePayroll.deleteMany({ where: { runId } });
     }
     for (const e of employees) {
-      const grade = await tx.salaryGrade.findUnique({
-        where: { scheduleId_grade: { scheduleId: e.scheduleId, grade: e.salaryGrade } }, include: { steps: true },
-      });
-      if (!grade) throw new Error(`Missing salary grade SG${e.salaryGrade} for schedule ${e.scheduleId}`);
-      const step1 = cents(grade.steps.find((s) => s.step === 1)!.rate);
+      const step1 = grades.get(e.scheduleId + ":" + e.salaryGrade);
+      if (step1 === undefined) throw new Error("Missing salary grade or step-one rate");
       const att = e.attendanceDays;
       const snap = {
         present: att.filter((a) => ["ON_TIME", "LATE", "UNDERTIME", "LATE_AND_UNDERTIME", "OFFICIAL_BUSINESS"].includes(a.status)).length,
@@ -96,9 +119,9 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         attendanceSnapshot: snap,
       });
       gross += res.grossCents; deduct += res.totalDeductCents; net += res.netCents;
-      await tx.employeePayroll.create({
-        data: {
-          runId, employeeId: e.id,
+      const lineId = randomUUID();
+      lines.push({
+          id: lineId, runId, employeeId: e.id,
           snapshot: {
             name: `${e.firstName} ${e.lastName}`, position: e.position.title, department: e.department.name,
             grade: e.salaryGrade, step: e.salaryStep, schedule: e.schedule.name, employeeNo: e.employeeNo,
@@ -107,12 +130,13 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
           gsis: phpOf(res.gsisCents), philhealth: phpOf(res.philhealthCents), pagibig: phpOf(res.pagibigCents), wtax: phpOf(res.wtaxCents),
           loan: phpOf(res.loanCents), totalDeduct: phpOf(res.totalDeductCents), net: phpOf(res.netCents),
           rulesUsed: { gsis: gsis.id, philhealth: ph.id, pagibig: pi.id, wtax: wtax.id, asOf },
-          earnings: { create: res.earningLines.map((l) => ({ label: l.label, amount: phpOf(l.cents) })) },
-          deductions: { create: res.deductionLines.map((l) => ({ label: l.label, amount: phpOf(l.cents) })) },
-          attendance: { create: snap },
-        },
       });
+      earnings.push(...res.earningLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
+      deductions.push(...res.deductionLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
+      attendance.push({ employeePayrollId: lineId, ...snap });
+      if (lines.length >= 100) await flush();
     }
+    await flush();
     await tx.payrollRun.update({
       where: { id: runId },
       data: {
