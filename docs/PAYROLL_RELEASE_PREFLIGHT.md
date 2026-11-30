@@ -4,7 +4,7 @@ Status: draft; not approved for staging migration or production release.
 
 ## Why this gate exists
 
-The candidate resolves a Prisma enum/model name collision by changing `Role.code` to a unique String. It also names the two existing Employee/UserProfile relations and generates package-local clients from the canonical schema. Successful schema validation, generated clients, mocked tests, typechecks and build artifacts do not demonstrate compatibility with an existing PostgreSQL database.
+The candidate resolves a Prisma enum/model name collision by changing `Role.code` to a unique String. It also names the two existing Employee/UserProfile relations and generates package-local clients from the canonical schema. The two employee/profile foreign-key scalars now explicitly use PostgreSQL UUIDs, matching their referenced primary keys. Successful schema validation, generated clients, mocked tests, fresh-database PostgreSQL integration, typechecks and build artifacts do not demonstrate compatibility with an existing database.
 
 Do not run db push, migrate reset, or migrate deploy against an existing environment based solely on these results. No actual database state has been inspected for this document.
 
@@ -50,6 +50,7 @@ If the intended tables exist, check aggregate null/duplicate counts for role cod
 - If Role.code already uses text with a unique constraint, do not invent an enum-to-text migration. Check all other schema drift and migration history.
 - If it is an enum, prepare a migration against the actual restored schema. Preserve each existing code, uniqueness, grants and referencing constraints; inspect defaults and dependencies before considering an explicit cast. Do not drop an enum type merely because the candidate schema omits it.
 - If tables are missing or existing constraints differ, stop and resolve the baseline before generating a migration.
+- If either employee/profile foreign key is text rather than UUID, inventory invalid UUID strings and orphan counts on the isolated restore; review dependent constraints, casts, locks and recovery before approving any type change. Preserve both independently named links.
 - Use the repository-pinned Prisma CLI to generate a migration diff against the staging baseline and canonical candidate schema. Review the generated SQL for destructive statements, locks, defaults, foreign keys, and data conversions. Do not treat the invalid base Prisma source as a reliable migration baseline.
 - Rehearse backup/restore and rollback or forward recovery on the isolated restore. Capture redacted diff, exact candidate SHA and sign-off. No production migration without separate approval.
 
@@ -72,6 +73,12 @@ Use independent connections for concurrency cases; assert actual committed rows 
 
 ## 4. Release decision
 
-Keep PR #2 draft until reviewed migration/no-migration decision, real integration results, latest CI, and reviewer approval exist for the same candidate. Production deployment and actual migration are separate authorized steps. Portfolio evidence may describe the independent prototype and verified mocked CI only; it must not describe this draft as deployed, legally compliant, or validated on PostgreSQL.
+Keep PR #2 draft until reviewed migration/no-migration decision, real integration results, latest CI, and reviewer approval exist for the same candidate. Production deployment and actual migration are separate authorized steps. Portfolio evidence may describe the independent prototype, verified mocked CI and exact-commit disposable PostgreSQL results only; it must not describe this draft as deployed, legally compliant, or qualified against an existing database.
 
 Record evidence links, exact commit SHA, staging schema baseline, migration review decision, test outcomes and outstanding risks before changing release status.
+
+## 5. Automated qualification baseline and remaining boundaries
+
+At commit `c5651d5385febb09be087a6be1fea6477dc2dd2e`, both the API/worker and disposable PostgreSQL jobs passed: https://github.com/Vaydelux/ph-gov-hris/actions/runs/46416339146. The CI database uses synthetic records and is newly created on the runner. This is not a migration rehearsal or evidence that statutory policy is correct.
+
+The subsequent candidate adds atomic worker claims and snapshot replacement, completed-report signing restrictions, report authorization tests, and three additional real PostgreSQL scenarios (stale delivery, rollback, concurrent computation). Qualify their exact head before citing them as passing. A queued computation transaction now has a 60-second timeout; load testing with representative synthetic employee counts and recovery of legacy stranded COMPUTING runs remain necessary. Do not silently requeue historical records. The Redis enqueue/DB transaction boundary, report generation authorization policy and full worker/storage integration still require dedicated qualification.
