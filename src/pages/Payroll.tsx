@@ -310,11 +310,12 @@ export function PayslipModal({ ep, periodLabel, number, onClose }: { ep: Employe
 
 /* ================= employee payslip list ================= */
 export function MyPayslipsPage() {
-  const r = useApi(() => api.myPayslips().catch(() => []), []);
+  const r = useApi(() => api.myPayslips(), []);
   const [slip, setSlip] = useState<{ ep: EmployeePayroll; periodLabel: string; number: string } | null>(null);
   return (
     <div>
       <PageHeader title="My Payslips" sub="Every released payslip, reproducible from its payroll snapshot." />
+      {r.error && <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>}
       {r.loading && <div className="skeleton h-40 w-full" />}
       {r.data && (
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
