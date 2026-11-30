@@ -12,7 +12,7 @@
  *    a separate reversal workflow (never plain CRUD).
  */
 import {
-  BadRequestException, Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException,
+  BadRequestException, Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException, type OnModuleDestroy,
 } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
@@ -35,8 +35,9 @@ export function createPayrollQueue(): Queue {
 }
 
 @Injectable()
-export class PayrollService {
+export class PayrollService implements OnModuleDestroy {
   readonly queue = createPayrollQueue();
+  async onModuleDestroy() { await this.queue.disconnect(); await this.queue.close(); }
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   /** Persist the run and audit together. A repeat request repairs a missing enqueue. */
