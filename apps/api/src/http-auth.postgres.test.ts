@@ -253,13 +253,16 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const employeeId=(await db.employeePayroll.findUniqueOrThrow({where:{id:ownerLine}})).employeeId;
     const emp=await db.employee.findUniqueOrThrow({where:{id:employeeId}});
     const role=await db.role.create({data:{code:"HR_OFFICER",description:"Synthetic review"}});
-    const grants=["attendance.read","attendance.adjust","leave.view.team","leave.approve.supervisor","leave.approve.hr","loans.manage"];
+    const grants=["attendance.read","attendance.adjust","leave.view.team","leave.approve.supervisor","leave.approve.hr","loans.manage","settings.manage"];
     for(const code of grants){
       const permission=await db.permission.upsert({where:{code},create:{code,description:"Fixture"},update:{}});
       await db.rolePermission.create({data:{roleId:role.id,permissionId:permission.id}});
     }
     await db.userRole.create({data:{roleId:role.id,userId:officer}});
     try{
+      expect((await request("/operations/queue-intents",a)).status).toBe(403);
+      const operations=await request<{source:string;payroll:Record<string,number>}>("/operations/queue-intents",admin);
+      expect(operations.status).toBe(200);expect(operations.data.source).toBe("DATABASE_INTENTS");expect(operations.data.payroll.RELEASED).toBeGreaterThanOrEqual(1);
       const locked=await db.attendanceAdjustment.findFirstOrThrow({where:{employeeId}});
       expect((await request("/workforce/review/corrections/"+locked.id,a,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(403);
       expect((await request("/workforce/review/corrections/"+locked.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
@@ -269,6 +272,13 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       expect(created.status).toBe(201);
       expect((await request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
       await db.employeeScheduleAssignment.create({data:{employeeId,shiftId:emp.shiftId,from:day("2026-10-01"),to:day("2026-10-31")}});
+      const constraint="ci_reject_correction_"+created.data.id.replaceAll("-","");
+      await db.$executeRawUnsafe('ALTER TABLE "AuditLog" ADD CONSTRAINT "'+constraint+'" CHECK ("entityId" <> \''+created.data.id+'\')');
+      try{
+        expect((await request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture audit failure"})).status).toBe(500);
+        expect((await db.attendanceDay.findUniqueOrThrow({where:{id:dayRow.id}})).clockOut).toBeNull();
+        expect((await db.attendanceAdjustment.findUniqueOrThrow({where:{id:created.data.id}})).status).toBe("PENDING");
+      }finally{await db.$executeRawUnsafe('ALTER TABLE "AuditLog" DROP CONSTRAINT "'+constraint+'"');}
       const decisions=await Promise.all([request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"}),request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})]);
       expect(decisions.map(x=>x.status).sort()).toEqual([201,409]);
       const row=await db.attendanceDay.findUniqueOrThrow({where:{id:dayRow.id}});
