@@ -133,4 +133,42 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("QUEUED");
     expect(await db.employeePayroll.findMany({ where: { runId: run.id } })).toEqual(original);
   });
+  it("computes one complete snapshot under competing deliveries and preserves it on replay", async () => {
+    const { computeRun } = await import("./payroll");
+    const { run, lineId } = await fixture("QUEUED", true);
+    // Seed synthetic policy values only after the preceding missing-rule scenario.
+    for (const code of ["GSIS", "PHILHEALTH", "PAGIBIG", "WTAX"] as const) {
+      const scheme = await db.governmentContributionScheme.create({ data: { code, name: code } });
+      const rule = await db.governmentContributionRule.create({ data: {
+        schemeId: scheme.id, effectiveFrom: day("2026-01-01"), employeeBps: 0, employerBps: 0,
+        note: "Synthetic integration fixture, not statutory rates", demo: true,
+      } });
+      if (code === "WTAX") await db.taxBracket.create({ data: {
+        ruleId: rule.id, fromAmt: "0", baseAmt: "0", rateBps: 0,
+      } });
+    }
+    const schedules = await db.salarySchedule.findMany();
+    for (const schedule of schedules) {
+      await db.salaryGrade.create({ data: {
+        scheduleId: schedule.id, grade: 1, steps: { create: { step: 1, rate: "10000" } },
+      } });
+    }
+    await db.payrollEarning.create({ data: { employeePayrollId: lineId, label: "Stale fixture", amount: "1" } });
+    await db.payrollDeduction.create({ data: { employeePayrollId: lineId, label: "Stale fixture", amount: "1" } });
+    await db.payrollAttendanceSnapshot.create({ data: {
+      employeePayrollId: lineId, present: 0, lateDays: 0, absent: 0, otMin: 0, lateMin: 0, utMin: 0,
+    } });
+    await Promise.all([computeRun(db, run.id), computeRun(peer, run.id)]);
+    const finished = await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } });
+    const lines = await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } });
+    const count = await db.employee.count({ where: { status: "ACTIVE" } });
+    expect(finished.status).toBe("COMPUTED");
+    expect(finished.employeeCount).toBe(count);
+    expect(lines).toHaveLength(count);
+    expect(new Set(lines.map(line => line.employeeId)).size).toBe(count);
+    expect(finished.log.filter(entry => entry === "Computed & persisted immutably")).toHaveLength(1);
+    expect(await db.employeePayroll.findUnique({ where: { id: lineId } })).toBeNull();
+    await computeRun(peer, run.id);
+    expect(await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } })).toEqual(lines);
+  });
 });
