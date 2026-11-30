@@ -220,4 +220,23 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
+  it.skipIf(process.env.HRIS_REDIS_TEST !== "1")("delivers competing requests to real Redis as one BullMQ job", async () => {
+    if (process.env.REDIS_URL !== "redis://127.0.0.1:6379") throw new Error("Only disposable loopback Redis is allowed");
+    const { Queue } = await import("bullmq");
+    const queue = new Queue("payroll-ci-" + randomUUID(), {
+      connection: { host: "127.0.0.1", port: 6379, maxRetriesPerRequest: 1 },
+    });
+    try {
+      const period = await newPeriod();
+      const results = await Promise.all([service(db, queue).generate(period.id, actor), service(peer, queue).generate(period.id, actor)]);
+      expect(results[0].id).toBe(results[1].id);
+      expect(await queue.getWaitingCount()).toBe(1);
+      const queued = await queue.getJob("generate-" + results[0].id);
+      expect(queued?.data).toEqual({ runId: results[0].id });
+      expect(await auditCount(results[0].id, "payroll.queue_generate")).toBe(1);
+    } finally {
+      await queue.obliterate({ force: true });
+      await queue.close();
+    }
+  });
 });
