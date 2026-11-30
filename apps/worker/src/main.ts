@@ -12,6 +12,7 @@
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { canGenerateReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
+import { finalizeReport } from "../../../packages/report-processing/src/finalize-report";
 import { createClient } from "@supabase/supabase-js";
 import { Queue, QueueEvents, Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
@@ -117,14 +118,7 @@ const reportsWorker = new Worker(
     const { error } = await storage.storage.from("hris-private").upload(path, buffer, { contentType: mime, upsert: false });
     if (error) throw new Error(`storage upload failed: ${error.message}`);
 
-    const committed = await prisma.$transaction(async tx => {
-      const changed = await tx.reportRun.updateMany({ where: { id: reportId, status: "PROCESSING" }, data: { status: "DONE", progress: 100, completedAt: new Date() } });
-      if (changed.count !== 1) return false;
-      const file = await tx.generatedFile.create({ data: { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength } });
-      await tx.reportRun.update({ where: { id: reportId }, data: { fileId: file.id } });
-      await tx.notification.create({ data: { userId: run.requestedBy, type: "REPORT", title: "Report ready", body: `${run.type} has been generated and stored privately.`, link: "/reports" } });
-      return true;
-    });
+    const committed = await finalizeReport(prisma, reportId, { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength });
     if (!committed) {
       // A competing attempt committed its own object. Remove only this attempt's object.
       await storage.storage.from("hris-private").remove([path]).catch(() => undefined);
