@@ -26,7 +26,7 @@ function fixture() {
       create: vi.fn().mockResolvedValue({ id: "report", status: "QUEUED" }),
     },
   };
-  const tx = { reportRun: prisma.reportRun, employeePayroll: { findFirst: vi.fn().mockResolvedValue(null) } };
+  const tx = { reportRun: prisma.reportRun, employeePayroll: { findFirst: vi.fn().mockResolvedValue(null) }, payrollRun: { findFirst: vi.fn().mockResolvedValue(null) } };
   const transaction = vi.fn(async (work: (value: typeof tx) => Promise<unknown>) => work(tx));
   return { prisma, tx, transaction, controller: new ReportsController({ ...prisma, $transaction: transaction } as never) };
 }
@@ -106,6 +106,18 @@ describe("report download authorization", () => {
     prisma.reportRun.findUnique.mockResolvedValue({ id: "report", type: "EMPLOYEE_LIST", status: "DONE", requestedBy: actor.sub });
     await expect(controller.retryDelivery("report", actor)).rejects.toThrow();
     expect(mocks.add).toHaveBeenCalledTimes(1);
+  });
+  it("allows released registers only and rejects team attendance exports",async()=>{
+    const {controller,tx,transaction}=fixture();
+    const payroll={...actor,permissions:new Set(["reports.view","payroll.read"])};
+    const params={runId:"12345678-1234-4234-8234-123456789abc"};
+    await expect(controller.request({type:"PAYROLL_REGISTER",params,paramsLabel:""},payroll)).rejects.toThrow();
+    tx.payrollRun.findFirst.mockResolvedValueOnce({id:params.runId});
+    await expect(controller.request({type:"PAYROLL_REGISTER",params,paramsLabel:""},payroll)).resolves.toMatchObject({status:"QUEUED"});
+    const team={...actor,roleCodes:["SUPERVISOR"],permissions:new Set(["reports.view","attendance.read"])};
+    await expect(controller.request({type:"ATTENDANCE_SUMMARY",params:{ym:"2026-11"},paramsLabel:""},team)).rejects.toThrow();
+    await expect(controller.request({type:"ATTENDANCE_SUMMARY",params:{ym:"2026-13"},paramsLabel:""},admin)).rejects.toThrow();
+    expect(transaction).toHaveBeenCalledTimes(2);
   });
   it("rejects non-released payslips without creating a report", async () => {
     const { controller, prisma } = fixture();
