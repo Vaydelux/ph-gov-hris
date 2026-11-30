@@ -100,6 +100,7 @@ export function PayrollRunPage() {
   const [slip, setSlip] = useState<EmployeePayroll | null>(null);
   const r = useApi(() => api.getRun(id!), [id]);
   const [acting, setActing] = useState("");
+  const [reporting,setReporting] = useState("");
   const run = r.data?.run;
   const diagnostic = useApi(() => fetchPayrollReconciliation(id!), [id, run?.status], { enabled: !config.isPreview && !!id && !!run });
 
@@ -217,7 +218,7 @@ export function PayrollRunPage() {
                   <td className="tabular px-3 py-2.5 text-right text-red-600/70">{x.loanCents ? php(x.loanCents) : "—"}</td>
                   <td className="tabular px-3 py-2.5 text-right font-bold text-navy-900">{php(x.netCents)}</td>
                   <td className="px-3 py-2.5 text-right">
-                    {run.status === "RELEASED" && <Button size="sm" variant="subtle" icon={FileText} onClick={() => setSlip(x)}>Payslip</Button>}
+                    {run.status === "RELEASED" && <div className="flex justify-end gap-2"><Button size="sm" variant="subtle" icon={FileText} onClick={() => setSlip(x)}>Payslip</Button>{!config.isPreview && canSee(user,"reports.view") && <Button size="sm" variant="outline" loading={reporting===x.id} disabled={!!reporting} onClick={async()=>{setReporting(x.id);try{await api.requestReport("PAYSLIP",{employeePayrollId:x.id},run.periodLabel);toast("PDF queued","info","Check Report Center for the completed file.");}catch(e){toast(e instanceof Error?e.message:"Unable to queue PDF","error");}finally{setReporting("");}}}>Queue PDF</Button>}</div>}
                   </td>
                 </tr>
               ))}
