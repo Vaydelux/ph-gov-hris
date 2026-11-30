@@ -240,3 +240,5 @@ export type LeaveEntitlementRow={id:string;name:string;code:string;requiresDoc:b
 export function fetchLeaveEntitlement(){return http<{asOf:string;rows:LeaveEntitlementRow[]}>("GET","/workforce/review/leave-entitlement");}
 export type LoanInventoryRow={id:string;refNo:string;status:string;evaluable:boolean;balanced:boolean;expectedCents:number|null;recordedCents:number|null;issues:string[];entryCount:number};
 export function fetchLoanInventory(page:number){return http<{rows:LoanInventoryRow[];total:number;page:number;pageSize:number}>("GET","/workforce/review/loan-inventory"+qs({page}));}
+
+export function filePendingLeave(input:{leaveTypeId:string;startDate:string;endDate:string;reason:string}){return http<{id:string;status:string;workingDays:number}>("POST","/workforce/leave",input);}
