@@ -56,7 +56,7 @@ export function useApp() {
 }
 
 /** UI visibility only — NestJS PermissionsGuard remains the authority. */
-export const canSee = (user: UserProfile | null, perm: Permission) => can(user, perm);
+export const canSee = (user: UserProfile | null, perm: Permission) => config.isPreview ? can(user, perm) : !!user?.active && !!user.permissions?.some(p => p === perm || p === "*");
 
 /** TanStack-Query-style data hook (query keys live at call sites via deps). */
 export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts?: { enabled?: boolean }) {
