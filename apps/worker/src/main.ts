@@ -11,6 +11,7 @@
  */
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
+import { reconcileQueued } from "./reconcile";
 import { canGenerateReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
 import { finalizeReport } from "../../../packages/report-processing/src/finalize-report";
 import { createClient } from "@supabase/supabase-js";
@@ -26,6 +27,7 @@ const envSchema = z.object({
   SUPABASE_URL: z.string().url(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
   SENTRY_DSN: z.string().optional(),
+  HRIS_RECONCILE_QUEUED: z.enum(["0", "1"]).default("0"),
 });
 const env = envSchema.parse(process.env);
 
@@ -39,8 +41,8 @@ const log = (event: string, fields: Record<string, unknown> = {}) =>
 
 /** Sentry hook — wire @sentry/node init here when SENTRY_DSN is provided. */
 const reportFailure = (queue: string, job: Job, err: unknown) => {
-  log("job.failed_permanently", { queue, jobId: job.id, name: job.name, error: String(err) });
-  void dlq.add("dead", { queue, jobId: job.id, name: job.name, error: String(err), at: new Date().toISOString() });
+  log("job.failed_permanently", { queue, jobId: job.id, name: job.name, error: err instanceof Error ? err.name : "UnknownError" });
+  void dlq.add("dead", { queue, jobId: job.id, name: job.name, error: err instanceof Error ? err.name : "UnknownError", at: new Date().toISOString() }).catch(() => log("dlq.write_failed", { queue, jobId: job.id }));
 };
 
 /* ---------------- payroll worker ---------------- */
@@ -139,7 +141,45 @@ reportsWorker.on("failed", (job, err) => {
 const events = new QueueEvents("payroll", { connection });
 events.on("completed", ({ jobId }) => log("queue.completed", { queue: "payroll", jobId }));
 
-const shutdown = async () => { await payrollWorker.close(); await reportsWorker.close(); await prisma.$disconnect(); process.exit(0); };
+// Opt-in recovery for audited queued intents only. Use a separate bounded producer
+// connection; a Redis outage cannot stall the consumers' own connections.
+let stopRecovery = false;
+let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+let recoveryInFlight: Promise<unknown> | undefined;
+const recoveryConnection = env.HRIS_RECONCILE_QUEUED === "1"
+  ? new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000, commandTimeout: 5000 })
+  : undefined;
+const recoveryQueues = recoveryConnection ? {
+  payroll: new Queue("payroll", { connection: recoveryConnection }),
+  reports: new Queue("reports", { connection: recoveryConnection }),
+} : undefined;
+const recoveryCursor = {};
+function scheduleRecovery() {
+  if (stopRecovery || !recoveryQueues) return;
+  recoveryTimer = setTimeout(() => {
+    const queues = recoveryQueues;
+    recoveryInFlight = reconcileQueued(prisma, queues, recoveryCursor)
+      .then(stats => log("queue.reconcile", stats))
+      .catch(() => log("queue.reconcile_failed"))
+      .finally(() => { recoveryInFlight = undefined; scheduleRecovery(); });
+  }, 30_000);
+}
+scheduleRecovery();
+
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  stopRecovery = true;
+  if (recoveryTimer) clearTimeout(recoveryTimer);
+  recoveryConnection?.disconnect();
+  await recoveryInFlight;
+  await Promise.allSettled([payrollWorker.close(), reportsWorker.close(), events.close(), dlq.close()]);
+  if (recoveryQueues) await Promise.allSettled([recoveryQueues.payroll.close(), recoveryQueues.reports.close()]);
+  connection.disconnect();
+  await prisma.$disconnect();
+  process.exit(0);
+};
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 log("worker.started", { env: env.NODE_ENV });
