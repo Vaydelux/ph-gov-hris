@@ -12,7 +12,7 @@
  *    a separate reversal workflow (never plain CRUD).
  */
 import {
-  Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException,
+  BadRequestException, Body, ConflictException, Controller, Get, Inject, Injectable, NotFoundException, Param, Post, ServiceUnavailableException,
 } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
@@ -39,14 +39,16 @@ export class PayrollService {
 
   /** Persist the run and audit together. A repeat request repairs a missing enqueue. */
   async generate(periodId: string, actor: AuthUser) {
-    const key = `run:${periodId}`;
+    if (typeof periodId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(periodId)) throw new BadRequestException({ code: "INVALID_PERIOD", message: "Invalid payroll period ID." });
+    const key = `run:${periodId.toLowerCase()}`;
+    periodId = periodId.toLowerCase();
     const run = await this.prisma.$transaction(async (tx) => {
+      // Serialize creation and check closed state after acquiring the row lock.
+      // Prisma's parameterized tag keeps the user-supplied UUID out of SQL syntax.
+      await tx.$queryRaw`SELECT id FROM "PayrollPeriod" WHERE id = ${periodId}::uuid FOR UPDATE`;
       const period = await tx.payrollPeriod.findUnique({ where: { id: periodId } });
       if (!period) throw new NotFoundException({ code: "NOT_FOUND", message: "Payroll period not found." });
       if (period.closed) throw new ConflictException({ code: "PERIOD_CLOSED", message: "Period is closed." });
-      // Serialize creation per period. The unique key remains the final invariant.
-      // Prisma's parameterized tag keeps the user-supplied UUID out of SQL syntax.
-      await tx.$queryRaw`SELECT id FROM "PayrollPeriod" WHERE id = ${periodId}::uuid FOR UPDATE`;
       const existing = await tx.payrollRun.findUnique({ where: { idempotencyKey: key } });
       if (existing) {
         if (["CANCELLED", "FAILED"].includes(existing.status))
