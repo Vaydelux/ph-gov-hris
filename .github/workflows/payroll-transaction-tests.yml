@@ -10,6 +10,9 @@ on:
       - "apps/worker/**"
       - "packages/contracts/**"
       - "packages/payroll-processing/**"
+      - "packages/report-processing/**"
+      - "scripts/link-prisma-runtime.cjs"
+      - "docs/PAYROLL_RELEASE_PREFLIGHT.md"
       - "prisma/schema.prisma"
       - ".github/workflows/payroll-transaction-tests.yml"
   workflow_dispatch:
@@ -55,10 +58,19 @@ jobs:
         run: pnpm --filter @gov-hris/worker build
 
   postgres:
-    name: Disposable PostgreSQL integration
+    name: Disposable PostgreSQL and Redis integration
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
       postgres:
         image: postgres:16
         env:
@@ -81,6 +93,7 @@ jobs:
       SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
       REDIS_URL: redis://127.0.0.1:6379
       HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
     steps:
       - uses: actions/checkout@v4
         with:
