@@ -1,6 +1,9 @@
 import { z } from "zod";
 
+export const supportedReportTypes = ["EMPLOYEE_LIST","PAYSLIP","PAYROLL_REGISTER","ATTENDANCE_SUMMARY"] as const;
 export const reportRequest = z.discriminatedUnion("type", [
+  z.object({ type:z.literal("PAYROLL_REGISTER"), params:z.object({runId:z.string().uuid()}).strict(), paramsLabel:z.string().trim().max(200) }).strict(),
+  z.object({ type:z.literal("ATTENDANCE_SUMMARY"), params:z.object({ym:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).refine(s=>Number(s.slice(0,4))>=2000&&Number(s.slice(0,4))<=2100)}).strict(), paramsLabel:z.string().trim().max(200) }).strict(),
   z.object({
     type: z.literal("EMPLOYEE_LIST"),
     params: z.object({}).strict(),
@@ -19,7 +22,8 @@ export function canGenerateReport(permissions: ReadonlySet<string>, type: string
   if (!has("reports.view")) return false;
   // Only report types with implemented renderers are enabled.
   if (type === "EMPLOYEE_LIST") return has("employees.read");
-  if (type === "PAYSLIP") return has("payroll.read");
+  if (type === "PAYSLIP" || type === "PAYROLL_REGISTER") return has("payroll.read");
+  if (type === "ATTENDANCE_SUMMARY") return has("attendance.read");
   return false;
 }
 
@@ -39,6 +43,7 @@ export function profilePermissions(profile: {
 /** Organization-wide export is not a team-scoped directory permission. */
 export function canAccessReport(permissions: ReadonlySet<string>, roles: readonly string[], type: string): boolean {
   if (!canGenerateReport(permissions, type)) return false;
+  if (type === "ATTENDANCE_SUMMARY") return permissions.has("*") || roles.some(role=>["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING"].includes(role));
   if (type !== "EMPLOYEE_LIST") return true;
   return permissions.has("*") || roles.some(role => ["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING","HIRING_MANAGER"].includes(role));
 }
