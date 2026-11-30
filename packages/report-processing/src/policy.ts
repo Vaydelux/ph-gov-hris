@@ -35,3 +35,10 @@ export function profilePermissions(profile: {
   }
   return permissions;
 }
+
+/** Organization-wide export is not a team-scoped directory permission. */
+export function canAccessReport(permissions: ReadonlySet<string>, roles: readonly string[], type: string): boolean {
+  if (!canGenerateReport(permissions, type)) return false;
+  if (type !== "EMPLOYEE_LIST") return true;
+  return permissions.has("*") || roles.some(role => ["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING","HIRING_MANAGER"].includes(role));
+}
