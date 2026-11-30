@@ -57,7 +57,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         position: true, department: true, schedule: true,
         attendanceDays: { where: { date: { gte: run.period.from, lte: run.period.to } } },
         allowances: { where: { active: true }, include: { allowanceType: true } },
-        loans: { where: { status: "ACTIVE" }, take: 1 },
+        loans: { where: { status: "ACTIVE" }, orderBy: { id: "asc" }, take: 2 },
       },
     });
 
@@ -110,6 +110,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         lateMin: att.reduce((s, a) => s + a.lateMin, 0),
         utMin: att.reduce((s, a) => s + a.undertimeMin, 0),
       };
+      if (e.loans.length > 1) throw new Error("Multiple active loans require payroll reconciliation");
       const res = computePayroll({
         monthlyBasicCents: stepSalaryCents(step1, e.salaryStep),
         allowanceLines: e.allowances.map((a) => ({ label: a.allowanceType.name, cents: cents(a.monthly) })),
@@ -129,7 +130,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
           basic: phpOf(res.basicCents), ot: phpOf(res.otCents), lateDeduct: phpOf(res.lateDeductCents), gross: phpOf(res.grossCents),
           gsis: phpOf(res.gsisCents), philhealth: phpOf(res.philhealthCents), pagibig: phpOf(res.pagibigCents), wtax: phpOf(res.wtaxCents),
           loan: phpOf(res.loanCents), totalDeduct: phpOf(res.totalDeductCents), net: phpOf(res.netCents),
-          rulesUsed: { gsis: gsis.id, philhealth: ph.id, pagibig: pi.id, wtax: wtax.id, asOf },
+          rulesUsed: { gsis: gsis.id, philhealth: ph.id, pagibig: pi.id, wtax: wtax.id, asOf, loanId: e.loans[0]?.id ?? null },
       });
       earnings.push(...res.earningLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
       deductions.push(...res.deductionLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
