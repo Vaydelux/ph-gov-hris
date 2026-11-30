@@ -6,6 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
+import { createRequire } from "node:module";
 const exec = promisify(execFile);
 import type { INestApplication } from "@nestjs/common";
 import type { PrismaClient } from "@prisma/client";
@@ -353,12 +354,39 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===4);
       const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
       expect(rows).toHaveLength(4);
+      const workerRequire=createRequire(resolve(process.cwd(),"../worker/package.json"));
+      const ExcelJS=workerRequire("exceljs") as {Workbook:new()=>{xlsx:{load:(bytes:Buffer)=>Promise<unknown>};getWorksheet:(name:string)=>{rowCount:number;getRow:(n:number)=>{getCell:(n:number)=>{value:unknown}}}};
+      const fixtureEmployees=await db.employee.findMany({select:{employeeNo:true,firstName:true,lastName:true}});
       for(const row of rows){
         expect(row.file).toBeTruthy();
         const bytes=uploaded.get(row.file!.storagePath);
         expect(bytes).toBeDefined();expect(bytes!.length).toBe(row.file!.sizeBytes);
         expect(bytes!.subarray(0,row.type==="PAYSLIP"?5:2).toString()).toBe(row.type==="PAYSLIP"?"%PDF-":"PK");
         expect(row.file!.mime).toBe(row.type==="PAYSLIP"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        if(row.type!=="PAYSLIP"){
+          const wb=new ExcelJS.Workbook();await wb.xlsx.load(bytes!);
+          const ws=wb.getWorksheet(row.type);
+          expect(ws.getRow(1).getCell(2).value).toBe(row.type);
+          const start=row.type==="EMPLOYEE_LIST"?4:5;
+          expect(ws.rowCount).toBe(start+fixtureEmployees.length-1);
+          const observed=new Set<string>();
+          for(let n=start;n<=ws.rowCount;n++){
+            const cells=ws.getRow(n),no=String(cells.getCell(1).value);
+            const emp=fixtureEmployees.find(e=>e.employeeNo===no)!;
+            expect(emp).toBeDefined();expect(observed.has(no)).toBe(false);observed.add(no);
+            if(row.type==="EMPLOYEE_LIST"){
+              expect(cells.getCell(2).value).toBe(emp.lastName+", "+emp.firstName);
+              expect(cells.getCell(3).value).toBe("1-1");expect(cells.getCell(4).value).toBe("ACTIVE");
+            }else if(row.type==="PAYROLL_REGISTER"){
+              expect(cells.getCell(2).value).toBe(emp.firstName+" "+emp.lastName);
+              expect([3,4,5,6].map(col=>cells.getCell(col).value)).toEqual(["1000.00","0.00","1000.00","0.00"]);
+            }else if(row.type==="ATTENDANCE_SUMMARY"){
+              expect(cells.getCell(2).value).toBe(emp.firstName+" "+emp.lastName);
+              expect([3,4,5,6,7,8].map(col=>cells.getCell(col).value)).toEqual([emp.lastName==="owner"?"INCOMPLETE":"ON_TIME",1,0,0,0,0]);
+            }
+          }
+          expect(observed.size).toBe(fixtureEmployees.length);
+        }
       }
       expect(await db.notification.count({where:{userId:officer,type:"REPORT",title:"Report ready"}})).toBe(4);
       expect(await db.auditLog.count({where:{entityId:{in:ids},action:"report.request"}})).toBe(4);
