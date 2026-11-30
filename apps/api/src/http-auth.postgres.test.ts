@@ -315,6 +315,8 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
   it.skipIf(process.env.HRIS_REPORT_WORKER_TEST !== "1")("renders real PDF and XLSX reports through BullMQ, isolated storage and committed notifications", async () => {
     const permission=await db.permission.findUniqueOrThrow({where:{code:"payroll.read"}});
     const grant=await db.rolePermission.create({data:{roleId,permissionId:permission.id}});
+    const attendancePermission=await db.permission.findUniqueOrThrow({where:{code:"attendance.read"}});
+    const attendanceGrant=await db.rolePermission.create({data:{roleId,permissionId:attendancePermission.id}});
     const child=spawn(process.execPath,["--import","tsx","src/main.ts"],{cwd:resolve(process.cwd(),"../worker"),env:{...process.env,HRIS_RECONCILE_QUEUED:"0"},stdio:["ignore","pipe","pipe"]});
     let logs="";let processError:Error|undefined;
     child.on("error",e=>{processError=e;});
@@ -331,10 +333,14 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       const xlsx=await request<{id:string}>("/reports",access,"POST",{type:"EMPLOYEE_LIST",params:{},paramsLabel:"Synthetic directory"});
       const pdf=await request<{id:string}>("/reports",access,"POST",{type:"PAYSLIP",params:{employeePayrollId:ownerLine},paramsLabel:"Synthetic payslip"});
       expect(xlsx.status).toBe(201);expect(pdf.status).toBe(201);
-      const ids=[xlsx.data.id,pdf.data.id];
-      await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===2);
+      const register=await request<{id:string}>("/reports",access,"POST",{type:"PAYROLL_REGISTER",params:{runId},paramsLabel:"Synthetic released register"});
+      const attendance=await request<{id:string}>("/reports",access,"POST",{type:"ATTENDANCE_SUMMARY",params:{ym:"2026-11"},paramsLabel:"Synthetic monthly attendance"});
+      expect(register.status).toBe(201);expect(attendance.status).toBe(201);
+      expect((await request("/reports",await token(owner),"POST",{type:"ATTENDANCE_SUMMARY",params:{ym:"2026-11"},paramsLabel:"Unauthorized"})).status).toBe(403);
+      const ids=[xlsx.data.id,pdf.data.id,register.data.id,attendance.data.id];
+      await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===4);
       const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(4);
       for(const row of rows){
         expect(row.file).toBeTruthy();
         const bytes=uploaded.get(row.file!.storagePath);
@@ -342,15 +348,15 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
         expect(bytes!.subarray(0,row.type==="PAYSLIP"?5:2).toString()).toBe(row.type==="PAYSLIP"?"%PDF-":"PK");
         expect(row.file!.mime).toBe(row.type==="PAYSLIP"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
       }
-      expect(await db.notification.count({where:{userId:officer,type:"REPORT",title:"Report ready"}})).toBe(2);
-      expect(await db.auditLog.count({where:{entityId:{in:ids},action:"report.request"}})).toBe(2);
-      expect(uploaded.size).toBe(2);
+      expect(await db.notification.count({where:{userId:officer,type:"REPORT",title:"Report ready"}})).toBe(4);
+      expect(await db.auditLog.count({where:{entityId:{in:ids},action:"report.request"}})).toBe(4);
+      expect(uploaded.size).toBe(4);
       console.log("Real report worker PDF and XLSX artifact pipeline passed against synthetic storage");
     } finally {
       child.kill("SIGTERM");
       const forced=setTimeout(()=>child.kill("SIGKILL"),5000);
       await stopped;clearTimeout(forced);
-      await db.rolePermission.delete({where:{id:grant.id}});
+      await db.rolePermission.deleteMany({where:{id:{in:[grant.id,attendanceGrant.id]}}});
     }
   },120_000);
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
