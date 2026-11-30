@@ -65,8 +65,18 @@ export class ReportsController {
 
   @Get()
   @RequirePermissions("reports.view")
-  list(@CurrentUser() user: AuthUser) {
-    return this.prisma.reportRun.findMany({ where: { requestedBy: user.sub }, orderBy: { createdAt: "desc" }, take: 50, include: { file: true } });
+  async list(@CurrentUser() user: AuthUser) {
+    const types = ["EMPLOYEE_LIST", "PAYSLIP"].filter(type => canGenerateReport(user.permissions, type));
+    const rows = await this.prisma.reportRun.findMany({
+      where: { requestedBy: user.sub, type: { in: types } }, orderBy: { createdAt: "desc" }, take: 50,
+      include: { file: { select: { id: true, name: true, mime: true, sizeBytes: true, createdAt: true } } },
+    });
+    return rows.map(row => ({
+      id: row.id, type: row.type, paramsLabel: row.paramsLabel, status: row.status, progress: row.progress,
+      requestedBy: row.requestedBy, requestedByName: user.fullName, createdAt: row.createdAt.toISOString(),
+      completedAt: row.completedAt?.toISOString(), fileId: row.fileId ?? undefined,
+      file: row.status === "DONE" && row.file ? { ...row.file, createdAt: row.file.createdAt.toISOString(), sizeKb: Math.max(1, Math.ceil(row.file.sizeBytes / 1024)) } : undefined,
+    }));
   }
 
   /** Authorized temporary signed URL — the file itself is never public. */
