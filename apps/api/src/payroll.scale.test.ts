@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { computeRun } from "../../../packages/payroll-processing/src/compute-run";
 
 const size = Number(process.env.HRIS_SCALE_SIZE ?? 0);
-const enabled = process.env.HRIS_POSTGRES_TEST === "1" && [100, 500, 1000].includes(size);
+const enabled = process.env.HRIS_POSTGRES_TEST === "1" && [100, 500, 1000, 2500].includes(size);
 const day = (s: string) => new Date(s + "T00:00:00Z");
 let db: PrismaClient | undefined;
 
