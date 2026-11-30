@@ -120,46 +120,57 @@ export class PayrollService {
       if (run.status !== "APPROVED") throw new ConflictException({ code: "INVALID_STATE", message: "Only APPROVED runs release." });
       assertPayrollTransition(run.status, "RELEASED");
 
-      // Read the payroll snapshot inside the same transaction as release.
-      const lines = await tx.employeePayroll.findMany({ where: { runId } });
-      let slips = 0; let loanPosts = 0;
-      for (const line of lines) {
-        const exists = await tx.payslip.findFirst({ where: { employeePayrollId: line.id } });
-        if (!exists) {
-          await tx.payslip.create({
-            data: { number: `${run.period.label.replace(/\D/g, "")}-${(slips + 1).toString().padStart(4, "0")}`, employeePayrollId: line.id },
-          });
-          slips++;
-        }
-        if (Number(line.loan) > 0) {
-          const activeLoan = await tx.employeeLoan.findFirst({ where: { employeeId: line.employeeId, status: "ACTIVE" } });
-          if (activeLoan) {
-            // unique([loanId, refType, refId]) => retries can NEVER double-post
-            await tx.loanLedgerEntry.upsert({
-              where: { loanId_refType_refId: { loanId: activeLoan.id, refType: "PAYROLL_RUN", refId: runId } },
-              update: {},
-              create: {
-                loanId: activeLoan.id, type: "PAYROLL_PAYMENT", amount: line.loan,
-                refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub,
-              },
-            });
-            loanPosts++;
-          }
-        }
-      }
-      await tx.attendanceDay.updateMany({
-        where: { date: { gte: run.period.from, lte: run.period.to } }, data: { finalized: true },
-      });
-
-      // The status compare-and-set and audit insert are in this transaction:
-      // a competing release or audit failure rolls back all release side effects.
+      // Claim before side effects. The transaction rolls back the claim on any error.
       const changed = await tx.payrollRun.updateMany({
         where: { id: runId, status: "APPROVED" },
-        data: { status: "RELEASED", releasedAt: new Date(), releasedBy: actor.sub, log: { push: `Released — ${slips} payslips, ${loanPosts} loan postings` } },
+        data: { status: "RELEASED", releasedAt: new Date(), releasedBy: actor.sub },
       });
       if (changed.count !== 1) {
         throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while release was being applied. Refresh and retry." });
       }
+      const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true } });
+      // The unique run ID makes numbers stable across retries and overlapping period labels.
+      const existingSlips = await tx.payslip.findMany({ where: { payroll: { runId } }, select: { employeePayrollId: true } });
+      const seen = new Set(existingSlips.map(s => s.employeePayrollId));
+      const missing = lines.filter(line => !seen.has(line.id));
+      let slips = 0; let loanPosts = 0;
+      for (let i = 0; i < missing.length; i += 200) {
+        const batch = missing.slice(i, i + 200);
+        const inserted = await tx.payslip.createMany({ data: batch.map(line => ({
+          number: runId + "-" + line.id, employeePayrollId: line.id,
+        })) });
+        slips += inserted.count;
+      }
+      // Preserve the current single-active-loan business rule. Fail closed for ambiguous
+      // or missing loans instead of silently releasing an unmatched deduction.
+      const debtLines = lines.filter(line => Number(line.loan) > 0);
+      for (let i = 0; i < debtLines.length; i += 200) {
+        const batch = debtLines.slice(i, i + 200);
+        const loans = await tx.employeeLoan.findMany({ where: { employeeId: { in: batch.map(l => l.employeeId) }, status: "ACTIVE" } });
+        const byEmployee = new Map<string, typeof loans>();
+        for (const loan of loans) {
+          const matches = byEmployee.get(loan.employeeId) ?? [];
+          matches.push(loan);
+          byEmployee.set(loan.employeeId, matches);
+        }
+        const entries = batch.map(line => {
+          const matches = byEmployee.get(line.employeeId) ?? [];
+          if (matches.length !== 1 || !matches[0].installment.equals(line.loan))
+            throw new ConflictException({ code: "LOAN_REVIEW_REQUIRED", message: "Payroll loan deduction requires reconciliation before release." });
+          return { loanId: matches[0].id, type: "PAYROLL_PAYMENT" as const, amount: line.loan,
+            refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub };
+        });
+        // Do not silently accept an already-posted ledger entry with unknown provenance.
+        const inserted = await tx.loanLedgerEntry.createMany({ data: entries });
+        loanPosts += inserted.count;
+      }
+      for (let i = 0; i < lines.length; i += 500) {
+        await tx.attendanceDay.updateMany({
+          where: { employeeId: { in: lines.slice(i, i + 500).map(line => line.employeeId) }, date: { gte: run.period.from, lte: run.period.to } },
+          data: { finalized: true },
+        });
+      }
+      await tx.payrollRun.update({ where: { id: runId }, data: { log: { push: `Released — ${slips} payslips, ${loanPosts} loan postings` } } });
       const updated = await tx.payrollRun.findUnique({ where: { id: runId } });
       if (!updated) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
       await writeAudit(tx, {
@@ -169,7 +180,7 @@ export class PayrollService {
         requestId: `${Date.now()}`,
       });
       return { updated, slips, loanPosts };
-    });
+    }, { timeout: 60_000 });
     structuredLog("info", "payroll.released", { runId, payslips: result.slips, loanPosts: result.loanPosts });
     return result.updated;
   }
