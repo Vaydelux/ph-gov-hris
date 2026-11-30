@@ -4,9 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "apps/api/src/payroll.ts"
-      - "apps/api/src/platform.ts"
-      - "apps/api/src/payroll.test.ts"
+      - "apps/api/src/**"
       - "apps/api/package.json"
       - "apps/api/tsconfig.json"
       - "apps/worker/**"
@@ -55,3 +53,53 @@ jobs:
         run: pnpm --filter @gov-hris/api build
       - name: Build worker artifact
         run: pnpm --filter @gov-hris/worker build
+
+  postgres:
+    name: Disposable PostgreSQL integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Exercise actual service with PostgreSQL
+        run: pnpm --filter @gov-hris/api exec vitest run src/payroll.postgres.test.ts
