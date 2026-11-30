@@ -24,10 +24,10 @@ async function token(sub: string, options: { iss?: string; aud?: string; exp?: n
   if (!options.omitExpiry) jwt.setExpirationTime(options.exp ?? Math.floor(Date.now() / 1000) + 600);
   return jwt.sign(key);
 }
-async function request(path: string, access?: string, method = "GET", body?: unknown) {
+async function request<T = unknown>(path: string, access?: string, method = "GET", body?: unknown) {
   const response = await fetch(base + path, { method, headers: { ...(access ? { Authorization: "Bearer " + access } : {}), "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: response.status, data: await response.json(), correlation: response.headers.get("x-correlation-id") };
+  return { status: response.status, data: await response.json() as T, correlation: response.headers.get("x-correlation-id") };
 }
 
 describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", () => {
@@ -112,8 +112,8 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect((await request("/payroll", access)).status).toBe(403);
   });
   it("returns exactly the released payslips belonging to the current employee", async () => {
-    const a = await request("/payroll/payslips/mine?employeeId=" + other, await token(owner));
-    const b = await request("/payroll/payslips/mine?employeeId=" + owner, await token(other));
+    const a = await request<{id: string; ep: {netCents: number}}[]>("/payroll/payslips/mine?employeeId=" + other, await token(owner));
+    const b = await request<{id: string; ep: {netCents: number}}[]>("/payroll/payslips/mine?employeeId=" + owner, await token(other));
     expect(a.status).toBe(200); expect(b.status).toBe(200);
     expect(a.data.map((p: { id: string }) => p.id)).toEqual([ownerSlip]);
     expect(b.data.map((p: { id: string }) => p.id)).toEqual([otherSlip]);
@@ -122,15 +122,15 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
   });
   it("serializes payroll detail and revokes a held JWT's read permission immediately", async () => {
     const access = await token(officer);
-    const overview = await request("/payroll", access);
+    const overview = await request<{runs: {netCents: number}[]}>("/payroll", access);
     expect(overview.status).toBe(200);
     expect(overview.data.runs[0].netCents).toBe(200000);
-    const detail = await request("/payroll/" + runId, access);
+    const detail = await request<{rows: {id: string}[]}>("/payroll/" + runId, access);
     expect(detail.status).toBe(200);
     expect(detail.data.rows.map((r: { id: string }) => r.id).sort()).toEqual([ownerLine, otherLine].sort());
     await db.rolePermission.delete({ where: { id: grantId } });
     expect((await request("/payroll", access)).status).toBe(403);
-    expect((await request("/auth/me", access)).data.permissions).not.toContain("payroll.read");
+    expect((await request<{permissions: string[]}>("/auth/me", access)).data.permissions).not.toContain("payroll.read");
   });
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
     const file = await db.generatedFile.create({ data: { name: "fixture.xlsx", mime: "application/octet-stream", storagePath: "reports/fixture", sizeBytes: 8 } });
@@ -138,10 +138,10 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const access = await token(officer);
     const denied = await request("/reports/files/" + file.id + "/download", await token(owner));
     expect(denied.status).toBe(403); expect(storageCalls).toBe(0);
-    const list = await request("/reports", access);
+    const list = await request<{file: {id: string}}[]>("/reports", access);
     expect(list.status).toBe(200);
     expect(list.data[0].file).not.toHaveProperty("storagePath");
-    const signed = await request("/reports/files/" + file.id + "/download", access);
+    const signed = await request<{expiresInSec: number}>("/reports/files/" + file.id + "/download", access);
     expect(signed.status).toBe(200); expect(signed.data.expiresInSec).toBe(300);
     expect(storageCalls).toBe(1);
     await db.userProfile.update({ where: { id: officer }, data: { active: false } });
