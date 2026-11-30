@@ -1,0 +1,77 @@
+# Payroll release preflight — PR #2
+
+Status: draft; not approved for staging migration or production release.
+
+## Why this gate exists
+
+The candidate resolves a Prisma enum/model name collision by changing `Role.code` to a unique String. It also names the two existing Employee/UserProfile relations and generates package-local clients from the canonical schema. Successful schema validation, generated clients, mocked tests, typechecks and build artifacts do not demonstrate compatibility with an existing PostgreSQL database.
+
+Do not run db push, migrate reset, or migrate deploy against an existing environment based solely on these results. No actual database state has been inspected for this document.
+
+## 1. Read-only inventory
+
+A database owner should select an authorized staging database or sanitized restore with the same schema as the intended target. Confirm environment identity without logging connection strings. Run the following metadata inspection in a read-only transaction; adjust schema/table names only after verifying actual mappings.
+
+```sql
+BEGIN READ ONLY;
+SELECT current_database(), current_schema();
+SELECT table_schema, table_name, column_name, data_type, udt_schema, udt_name, is_nullable, column_default
+FROM information_schema.columns
+WHERE (table_name, column_name) IN
+  (('Role','code'), ('UserProfile','employeeId'), ('Employee','userId'))
+ORDER BY table_schema, table_name, column_name;
+SELECT n.nspname AS type_schema, t.typname, e.enumlabel
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+JOIN pg_enum e ON e.enumtypid = t.oid
+WHERE t.typname = 'Role'
+ORDER BY n.nspname, e.enumsortorder;
+SELECT schemaname, tablename, indexname, indexdef
+FROM pg_indexes
+WHERE tablename IN ('Role','UserProfile','Employee')
+ORDER BY schemaname, tablename, indexname;
+SELECT n.nspname AS table_schema, c.relname AS table_name,
+       con.conname, pg_get_constraintdef(con.oid) AS definition
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relname IN ('Role','UserProfile','Employee')
+ORDER BY n.nspname, c.relname, con.conname;
+SELECT table_schema, table_name
+FROM information_schema.tables
+WHERE table_name = '_prisma_migrations';
+ROLLBACK;
+```
+
+If the intended tables exist, check aggregate null/duplicate counts for role codes and mismatches between the two existing employee/profile links using the confirmed schema-qualified identifiers. Verify existing role-code values and authorization policy with the owner. Do not export employee records, payroll data, or credentials into CI logs or the PR.
+
+## 2. Review a candidate migration
+
+- If Role.code already uses text with a unique constraint, do not invent an enum-to-text migration. Check all other schema drift and migration history.
+- If it is an enum, prepare a migration against the actual restored schema. Preserve each existing code, uniqueness, grants and referencing constraints; inspect defaults and dependencies before considering an explicit cast. Do not drop an enum type merely because the candidate schema omits it.
+- If tables are missing or existing constraints differ, stop and resolve the baseline before generating a migration.
+- Use the repository-pinned Prisma CLI to generate a migration diff against the staging baseline and canonical candidate schema. Review the generated SQL for destructive statements, locks, defaults, foreign keys, and data conversions. Do not treat the invalid base Prisma source as a reliable migration baseline.
+- Rehearse backup/restore and rollback or forward recovery on the isolated restore. Capture redacted diff, exact candidate SHA and sign-off. No production migration without separate approval.
+
+## 3. Staging integration qualification
+
+Run against real PostgreSQL with the candidate generated clients and synthetic records, not the production database or mocked transactions alone. Use an isolated Redis/worker environment if the full workflow needs it.
+
+| Case | Required result |
+| --- | --- |
+| Verify/approve happy paths | State and one audit record commit together |
+| Stale-state transition | Conditional update rejects; no additional audit row |
+| Audit write forced to fail | Transition and all related writes roll back |
+| Two simultaneous releases | Exactly one release succeeds; no duplicate payslips or loan postings |
+| Release fails after intermediate writes | State, payslips, attendance, loan ledger and audit remain unchanged |
+| Successful release | Expected side effects and releasing actor persist |
+| RBAC | Authorized roles retain expected permissions; denied roles cannot release payroll |
+| Employee/profile relations | Both existing links resolve as intended; no orphan or changed links |
+
+Use independent connections for concurrency cases; assert actual committed rows after completion. Include checks for pre-existing unique constraints and matching role-code values after migration. Do not infer statutory compliance from these transaction tests.
+
+## 4. Release decision
+
+Keep PR #2 draft until reviewed migration/no-migration decision, real integration results, latest CI, and reviewer approval exist for the same candidate. Production deployment and actual migration are separate authorized steps. Portfolio evidence may describe the independent prototype and verified mocked CI only; it must not describe this draft as deployed, legally compliant, or validated on PostgreSQL.
+
+Record evidence links, exact commit SHA, staging schema baseline, migration review decision, test outcomes and outstanding risks before changing release status.
