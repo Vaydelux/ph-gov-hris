@@ -98,9 +98,10 @@ describe("payroll state and audit transaction integrity", () => {
       payrollRun: {
         findUnique: vi.fn().mockResolvedValueOnce(approved).mockResolvedValueOnce(released),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue(released),
       },
       employeePayroll: { findMany: vi.fn().mockResolvedValue([{ id: "line-1", employeeId: "employee-1", loan: "0.00" }]) },
-      payslip: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({ id: "slip-1" }) },
+      payslip: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       employeeLoan: { findFirst: vi.fn() },
       loanLedgerEntry: { upsert: vi.fn() },
       attendanceDay: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
@@ -113,7 +114,7 @@ describe("payroll state and audit transaction integrity", () => {
     expect(tx.payrollRun.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "run-1", status: "APPROVED" },
     }));
-    expect(tx.payslip.create).toHaveBeenCalledTimes(1);
+    expect(tx.payslip.createMany).toHaveBeenCalledTimes(1);
     expect(tx.attendanceDay.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
