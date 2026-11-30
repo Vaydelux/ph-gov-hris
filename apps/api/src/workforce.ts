@@ -1,8 +1,9 @@
-import { BadRequestException,Controller,Get,Inject,NotFoundException,Param,Query } from "@nestjs/common";
+import { BadRequestException,Body,ConflictException,Controller,Get,Inject,NotFoundException,Param,Post,Query } from "@nestjs/common";
 import { z } from "zod";
 import { CurrentUser,type AuthUser } from "./auth";
-import { PrismaService } from "./platform";
-import { workforceScope } from "./workforce-scope";
+import { PrismaService,writeAudit } from "./platform";
+import { linkedEmployee,workforceScope } from "./workforce-scope";
+import { randomUUID } from "node:crypto";
 import { decimalCents } from "./payroll-view";
 
 const pageSchema=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(20),employeeId:z.string().uuid().optional(),mine:z.enum(["true","false"]).default("true")});
@@ -70,6 +71,44 @@ export class WorkforceController {
       const [rows,total]=await Promise.all([db.loanLedgerEntry.findMany({where,...paging(p),orderBy:[{at:"desc"},{id:"asc"}],select:{id:true,type:true,amount:true,refType:true,at:true}}),db.loanLedgerEntry.count({where})]);
       return {rows:rows.map(({amount,...row})=>({...row,amountCents:decimalCents(amount),at:row.at.toISOString()})),total,page:p.page,pageSize:p.pageSize,loan:{id,refNo:loan.refNo,status:loan.status,balanceCents:decimalCents(loan.balance)}};
     },{isolationLevel:"RepeatableRead"});
+  }
+  /** Only request a correction. No direct modification of a payroll attendance source. */
+  @Post("attendance/:id/correction")
+  async requestCorrection(@Param("id")id:string,@Body()raw:unknown,@CurrentUser()user:AuthUser){
+    if(!z.string().uuid().safeParse(id).success)throw new NotFoundException();
+    const input=parse(z.object({kind:z.enum(["CLOCK_IN","CLOCK_OUT"]),time:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),reason:z.string().trim().min(5).max(500)}).strict(),raw);
+    return this.prisma.$transaction(async db=>{
+      const me=await linkedEmployee(db,user);
+      if(!me)throw new NotFoundException();
+      // Lock the existing row so competing requests for the same correction serialize.
+      await db.$queryRaw`SELECT id FROM "AttendanceDay" WHERE id=${id}::uuid AND "employeeId"=${me.id}::uuid FOR UPDATE`;
+      const row=await db.attendanceDay.findFirst({where:{id,employeeId:me.id}});
+      if(!row)throw new NotFoundException();
+      if(row.finalized)throw new ConflictException({code:"ATTENDANCE_FINALIZED",message:"Finalized attendance requires a separate correction review."});
+      if(await db.attendanceAdjustment.count({where:{employeeId:me.id,date:row.date,kind:input.kind,status:"PENDING"}}))
+        throw new ConflictException({code:"PENDING_CORRECTION",message:"A pending correction already exists."});
+      const old=input.kind==="CLOCK_IN"?row.clockIn:row.clockOut;
+      const correction=await db.attendanceAdjustment.create({data:{attendanceId:row.id,employeeId:me.id,date:row.date,kind:input.kind,oldValue:old===null?null:String(old),newValue:input.time,reason:input.reason,requestedBy:user.sub}});
+      await writeAudit(db,{actorId:user.sub,actorName:user.fullName,entity:"AttendanceAdjustment",entityId:correction.id,action:"attendance.request_correction",after:{status:"PENDING",kind:input.kind},requestId:randomUUID()});
+      return {id:correction.id,status:correction.status};
+    });
+  }
+  /** Pending requests have no approval debit to reverse. Approved cancellation needs separate policy. */
+  @Post("leave/:id/cancel")
+  async cancelLeave(@Param("id")id:string,@CurrentUser()user:AuthUser){
+    if(!z.string().uuid().safeParse(id).success)throw new NotFoundException();
+    return this.prisma.$transaction(async db=>{
+      const me=await linkedEmployee(db,user);
+      if(!me)throw new NotFoundException();
+      const row=await db.leaveRequest.findFirst({where:{id,employeeId:me.id}});
+      if(!row)throw new NotFoundException();
+      if(row.status!=="PENDING_SUPERVISOR"&&row.status!=="PENDING_HR")throw new ConflictException({code:"INVALID_STATE",message:"Only pending leave requests may be cancelled here."});
+      if(await db.leaveLedgerEntry.count({where:{employeeId:me.id,refId:id}}))throw new ConflictException({code:"LEDGER_REVIEW",message:"Existing ledger entries require review."});
+      const changed=await db.leaveRequest.updateMany({where:{id,employeeId:me.id,status:row.status},data:{status:"CANCELLED"}});
+      if(changed.count!==1)throw new ConflictException({code:"INVALID_STATE",message:"Request changed; refresh and retry."});
+      await writeAudit(db,{actorId:user.sub,actorName:user.fullName,entity:"LeaveRequest",entityId:id,action:"leave.cancel_pending",before:{status:row.status},after:{status:"CANCELLED"},requestId:randomUUID()});
+      return {id,status:"CANCELLED"};
+    });
   }
   @Get("summary")
   summary(@CurrentUser()user:AuthUser){
