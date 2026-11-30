@@ -33,7 +33,8 @@ describe("report artifact publication", () => {
     ports.finalize.mockResolvedValue(false);
     expect(await publishReportArtifact(artifact, ports)).toBe("loser-removed");
     expect(ports.isReferenced).toHaveBeenCalledWith(artifact.storagePath);
-    expect(ports.remove).toHaveBeenCalledExactlyOnceWith(artifact.storagePath);
+    expect(ports.remove).toHaveBeenCalledTimes(1);
+    expect(ports.remove).toHaveBeenCalledWith(artifact.storagePath);
   });
   it("does not delete a referenced object even if finalization returns false", async () => {
     const ports = fixture();
