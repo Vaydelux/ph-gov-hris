@@ -16,6 +16,7 @@ import {
 } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
+import { withDeliveryDeadline } from "./queue-delivery";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, structuredLog, writeAudit } from "./platform";
@@ -27,7 +28,7 @@ export const PAYROLL_QUEUE = "payroll";
 
 export function createPayrollQueue(): Queue {
   return new Queue(PAYROLL_QUEUE, {
-    connection: new IORedis(env.REDIS_URL, { maxRetriesPerRequest: null }),
+    connection: new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 }),
     defaultJobOptions: { attempts: 3, backoff: { type: "exponential", delay: 5_000 }, removeOnComplete: 200 },
   });
 }
@@ -66,7 +67,7 @@ export class PayrollService {
     });
     if (run.status === "QUEUED") {
       try {
-        await this.queue.add("payroll.generate", { runId: run.id }, { jobId: `generate-${run.id}` });
+        await withDeliveryDeadline(() => this.queue.add("payroll.generate", { runId: run.id }, { jobId: `generate-${run.id}` }));
       } catch {
         // A database transaction cannot atomically commit with Redis. Keep the
         // audited queued intent and permit a repeat request to repair delivery.
