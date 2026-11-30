@@ -227,3 +227,8 @@ export function fetchWorkforceSummary(){return http<{asOf:string;attendanceRows:
 export function fetchLoanLedger(id:string,mine:boolean){return http<{rows:{id:string;type:string;amountCents:number;at:string}[];total:number;loan:{balanceCents:number}}> ("GET","/workforce/loans/"+encodeURIComponent(id)+"/ledger"+qs({mine}));}
 export function requestClockCorrection(id:string,input:{kind:"CLOCK_IN"|"CLOCK_OUT";time:string;reason:string}){return http<{id:string;status:string}>("POST","/workforce/attendance/"+encodeURIComponent(id)+"/correction",input);}
 export function cancelPendingLeave(id:string){return http<{id:string;status:string}>("POST","/workforce/leave/"+encodeURIComponent(id)+"/cancel");}
+
+export type CorrectionReviewRow={id:string;employeeName:string;date:string;kind:string;oldValue:string|null;newValue:string|null;finalized:boolean|null};
+export function fetchCorrections(page:number){return http<{rows:CorrectionReviewRow[];total:number;page:number;pageSize:number}>("GET","/workforce/review/corrections"+qs({page}));}
+export function reviewWorkforce(kind:"corrections"|"leave",id:string,action:"APPROVE"|"REJECT",note:string){return http<{id:string;status:string}>("POST","/workforce/review/"+kind+"/"+encodeURIComponent(id),{action,note});}
+export function fetchLoanDiagnosis(id:string){return http<{balanced:boolean;evaluable:boolean;expectedCents:number|null;recordedCents:number;issues:string[];entryCount:number}>("GET","/workforce/review/loans/"+encodeURIComponent(id));}
