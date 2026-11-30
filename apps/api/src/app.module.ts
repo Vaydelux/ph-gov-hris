@@ -6,6 +6,8 @@ import { PayrollController, PayrollService } from "./payroll";
 import { ReportsController } from "./reports";
 import { HealthController } from "./health";
 import { SessionController } from "./session";
+import { NotificationsController } from "./notifications";
+import { DirectoryController } from "./directory";
 
 /**
  * Global guards: every route requires a verified Supabase JWT, then capability
@@ -14,7 +16,7 @@ import { SessionController } from "./session";
  * are authoritative (per architecture decision).
  */
 @Module({
-  controllers: [HealthController, PayrollController, ReportsController, SessionController],
+  controllers: [HealthController, PayrollController, ReportsController, SessionController, NotificationsController, DirectoryController],
   providers: [
     PrismaService,
     PayrollService,
