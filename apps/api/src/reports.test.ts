@@ -131,4 +131,14 @@ describe("report download authorization", () => {
     await controller.list({ ...actor, permissions: new Set(["reports.view"]) });
     expect(prisma.reportRun.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { requestedBy: actor.sub, type: { in: [] } } }));
   });
+  it("does not let a team-scoped supervisor export the organization-wide employee list", async () => {
+    const { controller, transaction, prisma } = fixture();
+    const supervisor = { ...actor, roleCodes: ["SUPERVISOR"] };
+    await expect(controller.request({ type: "EMPLOYEE_LIST", params: {}, paramsLabel: "" }, supervisor)).rejects.toThrow();
+    await expect(controller.download("file", supervisor)).rejects.toThrow();
+    await controller.list(supervisor);
+    expect(prisma.reportRun.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { requestedBy: actor.sub, type: { in: [] } } }));
+    expect(transaction).not.toHaveBeenCalled();
+    expect(mocks.sign).not.toHaveBeenCalled();
+  });
 });
