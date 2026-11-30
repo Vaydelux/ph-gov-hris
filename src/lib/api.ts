@@ -235,7 +235,7 @@ export function fetchLoanDiagnosis(id:string){return http<{balanced:boolean;eval
 
 export function fetchQueueIntents(){return http<{asOf:string;source:"DATABASE_INTENTS";queuedAgeThresholdMinutes:number;payroll:Record<string,number>;reports:Record<string,number>;olderQueued:{payroll:number;reports:number}}>("GET","/operations/queue-intents");}
 
-export function fetchQueueHealth(){return http<{asOf:string;source:"REDIS_QUEUE_COUNTS";status:"ok"|"unavailable";queues:Record<string,Record<string,number>>}>("GET","/operations/queue-health");}
+export function fetchQueueHealth(){return http<{asOf:string;source:"REDIS_QUEUE_COUNTS";status:"ok"|"unavailable";queues:Record<string,Record<string,number>>;workerSignal:{status:"recent"|"unknown";ageSeconds:number|null}}>("GET","/operations/queue-health");}
 export type LeaveEntitlementRow={id:string;name:string;code:string;requiresDoc:boolean;evaluable:boolean;balanceDaysH:number|null;annualDays:number|null;policyId:string|null;issues:string[];entryCount:number};
 export function fetchLeaveEntitlement(){return http<{asOf:string;rows:LeaveEntitlementRow[]}>("GET","/workforce/review/leave-entitlement");}
 export type LoanInventoryRow={id:string;refNo:string;status:string;evaluable:boolean;balanced:boolean;expectedCents:number|null;recordedCents:number|null;issues:string[];entryCount:number};
