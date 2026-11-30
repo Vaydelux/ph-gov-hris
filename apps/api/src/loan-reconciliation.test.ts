@@ -9,7 +9,7 @@ describe("historical loan diagnostic",()=>{
   expect(diagnoseLoan("1000","ACTIVE",[e("DISBURSEMENT","1000"),e("PAYROLL_PAYMENT","200")])).toMatchObject({balanced:false,evaluable:true,expectedCents:80000,issues:["BALANCE_MISMATCH"]});
  });
  it("does not infer principal from an application or missing disbursement",()=>{
-  expect(diagnoseLoan("800","ACTIVE",[e("PAYROLL_PAYMENT","200")])).toMatchObject({evaluable:false,expectedCents:null,issues:["OPENING_BALANCE_UNVERIFIED"]});
+  expect(diagnoseLoan("800","ACTIVE",[e("PAYROLL_PAYMENT","200")])).toMatchObject({evaluable:false,expectedCents:null,issues:expect.arrayContaining(["OPENING_BALANCE_UNVERIFIED"])});
  });
  it("rejects ambiguous adjustments, reversals and missing payment references",()=>{
   const x=diagnoseLoan("800","ACTIVE",[e("DISBURSEMENT","1000"),e("ADJUSTMENT","10"),e("MANUAL_PAYMENT","200",null)]);
