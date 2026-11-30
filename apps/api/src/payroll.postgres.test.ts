@@ -34,7 +34,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
   });
   afterAll(async () => { await Promise.all([db?.$disconnect(), peer?.$disconnect()]); });
 
-  async function fixture(status: "COMPUTED" | "APPROVED", withEmployee = false) {
+  async function fixture(status: "COMPUTED" | "APPROVED" | "QUEUED" | "VERIFIED" | "RELEASED" | "FAILED" | "CANCELLED", withEmployee = false) {
     const key = randomUUID();
     const period = await db.payrollPeriod.create({ data: {
       label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30"),
@@ -113,5 +113,24 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(entries[0].amount.toString()).toBe("200");
     expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(true);
     expect(await auditCount(run.id, "payroll.release")).toBe(1);
+  });
+  it("ignores stale worker deliveries for every non-queued protected state", async () => {
+    const { computeRun } = await import("./payroll");
+    for (const status of ["COMPUTED", "VERIFIED", "APPROVED", "RELEASED", "FAILED", "CANCELLED"] as const) {
+      const { run } = await fixture(status, true);
+      const original = await db.employeePayroll.findMany({ where: { runId: run.id } });
+      await computeRun(peer, run.id);
+      expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe(status);
+      expect(await db.employeePayroll.findMany({ where: { runId: run.id } })).toEqual(original);
+    }
+  });
+  it("rolls back a queued claim if computation fails before completion", async () => {
+    const { computeRun } = await import("./payroll");
+    const { run } = await fixture("QUEUED", true);
+    const original = await db.employeePayroll.findMany({ where: { runId: run.id } });
+    // No government contribution rules exist in this unseeded disposable database.
+    await expect(computeRun(peer, run.id)).rejects.toThrow(/No effective government rules/);
+    expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("QUEUED");
+    expect(await db.employeePayroll.findMany({ where: { runId: run.id } })).toEqual(original);
   });
 });
