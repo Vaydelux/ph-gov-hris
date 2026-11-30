@@ -17,6 +17,7 @@ import {
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
+import { decimalCents, lineView, periodView, runView } from "./payroll-view";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, structuredLog, writeAudit } from "./platform";
@@ -194,34 +195,68 @@ export class PayrollController {
 
   @Get()
   @RequirePermissions("payroll.read")
-  overview() {
-    return this.prisma.payrollPeriod.findMany({ include: { runs: true }, orderBy: { from: "desc" } });
+  async overview() {
+    const periods = await this.prisma.payrollPeriod.findMany({
+      include: { runs: { orderBy: [{ createdAt: "desc" }, { id: "asc" }] } }, orderBy: { from: "desc" },
+    });
+    return {
+      periods: periods.map(period => {
+        const current = period.runs.find(run => run.status !== "CANCELLED");
+        return { ...periodView(period), run: current ? runView(current) : null };
+      }),
+      runs: periods.flatMap(period => period.runs.map(run => ({ ...runView(run), periodLabel: period.label })))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)),
+    };
   }
 
   @Post("generate")
   @RequirePermissions("payroll.generate")
-  generate(@Body("periodId") periodId: string, @CurrentUser() user: AuthUser) { return this.svc.generate(periodId, user); }
+  generate(@Body("periodId") periodId: string, @CurrentUser() user: AuthUser) { return this.svc.generate(periodId, user).then(runView); }
 
   @Get(":id")
   @RequirePermissions("payroll.read")
-  run(@Param("id") id: string) {
-    return this.prisma.payrollRun.findUnique({
+  async run(@Param("id") id: string) {
+    const run = await this.prisma.payrollRun.findUnique({
       where: { id },
       include: { period: true, lines: { include: { earnings: true, deductions: true, attendance: true } } },
     });
+    if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
+    const period = periodView(run.period);
+    const keys = ["gsis", "philhealth", "pagibig", "wtax"] as const;
+    const ruleIds = keys.map(key => {
+      const values = new Set(run.lines.map(line => {
+        const pinned = line.rulesUsed;
+        return pinned && typeof pinned === "object" && !Array.isArray(pinned) && typeof pinned[key] === "string" ? pinned[key] : null;
+      }));
+      return values.size === 1 ? [...values][0] : null;
+    });
+    const rules = await this.prisma.governmentContributionRule.findMany({ where: { id: { in: ruleIds.filter((id): id is string => typeof id === "string" && /^[0-9a-f-]{36}$/i.test(id)) } } });
+    const rule = (index: number) => {
+      const found = rules.find(r => r.id === ruleIds[index]);
+      return found ? {
+        id: found.id, schemeId: found.schemeId, effectiveFrom: found.effectiveFrom.toISOString().slice(0, 10),
+        employeeBps: found.employeeBps ?? undefined, employerBps: found.employerBps ?? undefined,
+        monthlyFloorCents: found.monthlyFloor ? decimalCents(found.monthlyFloor) : undefined,
+        monthlyCapCents: found.monthlyCap ? decimalCents(found.monthlyCap) : undefined, note: found.note, demo: found.demo,
+      } : null;
+    };
+    // Historical rules are retrieved by persisted IDs, never re-resolved from today's policy.
+    return { run: { ...runView(run), periodLabel: period.label, period },
+      rows: run.lines.map(lineView).sort((a, b) => a.snapshot.fullName.localeCompare(b.snapshot.fullName)),
+      rulesUsed: { gsis: rule(0), philhealth: rule(1), pagibig: rule(2), wtax: rule(3) }, period };
   }
 
   @Post(":id/verify")
   @RequirePermissions("payroll.verify")
-  verify(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.verify(id, u); }
+  verify(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.verify(id, u).then(runView); }
 
   @Post(":id/approve")
   @RequirePermissions("payroll.approve")
-  approve(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.approve(id, u); }
+  approve(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.approve(id, u).then(runView); }
 
   @Post(":id/release")
   @RequirePermissions("payroll.release")
-  release(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.release(id, u); }
+  release(@Param("id") id: string, @CurrentUser() u: AuthUser) { return this.svc.release(id, u).then(runView); }
 
   @Get(":id/bank-file")
   @RequirePermissions("payroll.export")
