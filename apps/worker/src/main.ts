@@ -12,7 +12,7 @@
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { reconcileQueued } from "./reconcile";
-import { canGenerateReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
+import { canAccessReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
 import { finalizeReport } from "../../../packages/report-processing/src/finalize-report";
 import { publishReportArtifact } from "../../../packages/report-processing/src/artifact-lifecycle";
 import { createClient } from "@supabase/supabase-js";
@@ -75,7 +75,7 @@ const reportsWorker = new Worker(
     if (!run || !["QUEUED", "PROCESSING"].includes(run.status)) return;
     const parsed = reportRequest.safeParse({ type: run.type, params: run.params, paramsLabel: run.paramsLabel });
     const profile = await prisma.userProfile.findUnique({ where: { id: run.requestedBy }, include: { roles: { include: { role: { include: { rolePerms: { include: { permission: true } } } } } } } });
-    if (!parsed.success || !canGenerateReport(profilePermissions(profile), run.type)) throw new Error("Report authorization or parameters no longer valid");
+    if (!parsed.success || !canAccessReport(profilePermissions(profile), profile?.roles.map(r => r.role.code) ?? [], run.type)) throw new Error("Report authorization or parameters no longer valid");
     const claimed = await prisma.reportRun.updateMany({ where: { id: reportId, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "PROCESSING", progress: 30 } });
     if (claimed.count !== 1) return;
 
@@ -135,20 +135,23 @@ const reportsWorker = new Worker(
       log("report.duplicate_attempt", { reportId, disposition: result });
       return;
     }
-    log("report.done", { reportId, path });
+    log("report.done", { reportId });
   },
   { connection, concurrency: 2 },
 );
 reportsWorker.on("failed", (job, err) => {
   if (job && job.attemptsMade >= (job.opts.attempts ?? 3)) {
     reportFailure("reports", job, err);
-    void prisma.reportRun.updateMany({ where: { id: String((job.data as { reportId?: string }).reportId), status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "FAILED" } });
+    void prisma.reportRun.updateMany({ where: { id: String((job.data as { reportId?: string }).reportId), status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "FAILED" } }).catch(() => log("report.failure_state_write_failed", { jobId: job.id }));
   }
 });
 
 /* ---------------- housekeeping ---------------- */
 const events = new QueueEvents("payroll", { connection });
 events.on("completed", ({ jobId }) => log("queue.completed", { queue: "payroll", jobId }));
+for (const [component, emitter] of [["payroll", payrollWorker], ["reports", reportsWorker], ["events", events], ["redis", connection], ["dlq", dlq]] as const) {
+  emitter.on("error", (error: Error) => log("dependency.error", { component, error: error.name }));
+}
 
 // Opt-in recovery for audited queued intents only. Use a separate bounded producer
 // connection; a Redis outage cannot stall the consumers' own connections.
