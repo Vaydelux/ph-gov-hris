@@ -23,7 +23,7 @@ const REPORT_TYPES: Array<{ type: ReportType; label: string; desc: string }> = [
 export function ReportsPage() {
   const { user, toast } = useApp();
   const [type, setType] = useState<ReportType>(config.isPreview ? "PAYROLL_REGISTER" : "EMPLOYEE_LIST");
-  const availableTypes = config.isPreview ? REPORT_TYPES : REPORT_TYPES.filter(t => t.type === "EMPLOYEE_LIST" && canSee(user, "employees.read"));
+  const availableTypes = config.isPreview ? REPORT_TYPES : REPORT_TYPES.filter(t => t.type === "EMPLOYEE_LIST" && canSee(user, "employees.read") && (user?.permissions?.includes("*") || user?.roleCodes?.some(role => ["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING","HIRING_MANAGER"].includes(role))));
   const [requesting, setRequesting] = useState(false);
   const [p1, setP1] = useState("");
   const [ym, setYm] = useState(todayISO().slice(0, 7));
@@ -130,7 +130,7 @@ export function ReportsPage() {
             )}
             {needsYm && <Field label="Month" required><Input type="month" value={ym} onChange={(e) => setYm(e.target.value)} /></Field>}
             <Button className="w-full" onClick={request} loading={requesting} disabled={!availableTypes.length}>Queue report</Button>
-            {!config.isPreview && <InfoNote>Employee-list exports are available with employee-read access. Other report types require a qualified renderer and selection workflow.</InfoNote>}
+            {!config.isPreview && <InfoNote>Organization-wide employee exports require an organization-wide role and employee-read access. Released payslip PDFs can be requested from the payroll run.</InfoNote>}
             <InfoNote>Production pipeline: Puppeteer (PDF) + ExcelJS (XLSX) in the worker, private Supabase Storage, expiring signed-URL downloads.</InfoNote>
           </div>
         </Card>
@@ -191,15 +191,15 @@ export function AuditPage() {
         <span className="flex flex-wrap gap-1.5">
           {x.before && Object.entries(x.before).slice(0, 2).map(([k, v]) => <Tag key={k} tone="red">{k}: {String(v)}</Tag>)}
           {x.after && Object.entries(x.after).slice(0, 2).map(([k, v]) => <Tag key={k} tone="green">{k}: {String(v)}</Tag>)}
-          {!x.before && !x.after && <span className="text-[11.5px] text-ink-300">—</span>}
+          {!x.before && !x.after && <span className="text-[11.5px] text-ink-400">{config.isPreview ? "—" : "Metadata only"}</span>}
         </span>
       ),
     },
   ];
   return (
     <div>
-      <PageHeader title="Audit Trail" sub="Append-only. Every critical action records actor, action, entity, before/after, and a correlation id." />
-      <InfoNote tone="amber">Audit entries are append-oriented and protected from modification; production deployments enforce this at the database layer.</InfoNote>
+      <PageHeader title="Audit Trail" sub={config.isPreview ? "Preview audit events and change details." : "Read-only audit metadata: actor, action, entity, timestamp and request identifier."} />
+      <InfoNote tone="amber">{config.isPreview ? "Preview audit entries are fictional." : "Raw before/after payloads are withheld. Database-level tamper resistance requires separate deployment qualification."}</InfoNote>
       <Card pad={false} className="anim-fade-up mt-4">
         <div className="flex flex-wrap items-center gap-2.5 border-b border-ink-100 px-4 py-3">
           <SearchInput value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Search actor, action, entity…" className="w-72" />
