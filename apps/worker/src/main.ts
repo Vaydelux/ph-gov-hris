@@ -149,9 +149,12 @@ reportsWorker.on("failed", (job, err) => {
 /* ---------------- housekeeping ---------------- */
 const events = new QueueEvents("payroll", { connection });
 events.on("completed", ({ jobId }) => log("queue.completed", { queue: "payroll", jobId }));
-for (const [component, emitter] of [["payroll", payrollWorker], ["reports", reportsWorker], ["events", events], ["redis", connection], ["dlq", dlq]] as const) {
-  emitter.on("error", (error: Error) => log("dependency.error", { component, error: error.name }));
-}
+const dependencyError = (component: string) => (error: Error) => log("dependency.error", { component, error: error.name });
+payrollWorker.on("error", dependencyError("payroll"));
+reportsWorker.on("error", dependencyError("reports"));
+events.on("error", dependencyError("events"));
+connection.on("error", dependencyError("redis"));
+dlq.on("error", dependencyError("dlq"));
 
 // Opt-in recovery for audited queued intents only. Use a separate bounded producer
 // connection; a Redis outage cannot stall the consumers' own connections.
