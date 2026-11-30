@@ -9,7 +9,7 @@
     "start:prod": "node dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "db:generate": "prisma generate --schema ../../prisma/schema.prisma"
+    "db:generate": "prisma generate --schema ../../prisma/schema.prisma && node ../../scripts/link-prisma-runtime.cjs"
   },
   "dependencies": {
     "@gov-hris/contracts": "workspace:*",
