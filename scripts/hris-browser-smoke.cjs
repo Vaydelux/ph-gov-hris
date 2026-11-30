@@ -39,8 +39,17 @@ const puppeteer = createRequire(resolve(process.cwd(), "package.json"))("puppete
     await login("owner@example.test", owner, other);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForFunction((number) => location.hash === "#/payslips" && document.body.innerText.includes(number), { timeout: 20000 }, owner);
+    await page.goto(origin.href+"#/loans",{waitUntil:"domcontentloaded"});
+    await page.waitForFunction(()=>document.body.innerText.includes("Loan records")&&document.body.innerText.includes("Synthetic owner")&&document.body.innerText.includes("800.00"),{timeout:20000});
+    await page.goto(origin.href+"#/leave",{waitUntil:"domcontentloaded"});
+    await page.waitForFunction(()=>document.body.innerText.includes("Leave records")&&document.body.innerText.includes("Synthetic owner")&&document.body.innerText.toUpperCase().includes("CANCELLED"),{timeout:20000});
+    await page.goto(origin.href+"#/dashboard",{waitUntil:"domcontentloaded"});
+    await page.waitForFunction(()=>document.body.innerText.includes("Workforce overview")&&document.body.innerText.includes("Active loans"),{timeout:20000});
     await logout();
     await login("other@example.test", other, owner);
+    await page.goto(origin.href+"#/loans",{waitUntil:"domcontentloaded"});
+    await page.waitForFunction(()=>document.body.innerText.includes("Loan records")&&!document.querySelector(".skeleton")&&document.body.innerText.includes("No records"),{timeout:20000}).catch(async()=>{assert.equal(await page.evaluate(()=>document.body.innerText.includes("Synthetic owner")),false);});
+    assert.equal(await page.evaluate(()=>document.body.innerText.includes("Synthetic owner")),false);
     await logout();
     console.log("Chromium production-mode session and owned payslip smoke passed");
   } finally { await browser.close(); }
