@@ -111,6 +111,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         utMin: att.reduce((s, a) => s + a.undertimeMin, 0),
       };
       if (e.loans.length > 1) throw new Error("Multiple active loans require payroll reconciliation");
+      if (e.loans[0] && (e.loans[0].installment.lte(0) || e.loans[0].balance.lt(e.loans[0].installment))) throw new Error("Loan balance or final installment requires reconciliation");
       const res = computePayroll({
         monthlyBasicCents: stepSalaryCents(step1, e.salaryStep),
         allowanceLines: e.allowances.map((a) => ({ label: a.allowanceType.name, cents: cents(a.monthly) })),
