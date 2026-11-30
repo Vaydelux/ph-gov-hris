@@ -32,7 +32,7 @@ async function token(sub: string, options: { iss?: string; aud?: string; exp?: n
 async function request<T = unknown>(path: string, access?: string, method = "GET", body?: unknown) {
   const response = await fetch(base + path, { method, headers: { ...(access ? { Authorization: "Bearer " + access } : {}), "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body) });
-  return { status: response.status, data: await response.json() as T, correlation: response.headers.get("x-correlation-id") };
+  return { status: response.status, data: (response.status === 204 ? undefined : await response.json()) as T, correlation: response.headers.get("x-correlation-id") };
 }
 
 describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", () => {
@@ -161,6 +161,44 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect((await request("/payroll", access)).status).toBe(403);
     expect((await request("/payroll/" + runId + "/reconciliation", access)).status).toBe(403);
     expect((await request<{permissions: string[]}>("/auth/me", access)).data.permissions).not.toContain("payroll.read");
+  });
+  it("scopes notification listing, counts and acknowledgements to the signed-in account", async () => {
+    const first = await db.notification.create({data:{userId:owner,type:"SYSTEM",title:"Owner only",body:"Synthetic",link:"https://external.example.test"}});
+    const second = await db.notification.create({data:{userId:other,type:"SYSTEM",title:"Other only",body:"Synthetic",link:"/payslips"}});
+    const a = await token(owner);
+    const b = await token(other);
+    const listing = await request<{id:string;link?:string}[]>("/notifications",a);
+    expect(listing.data.map(n=>n.id)).toEqual([first.id]); expect(listing.data[0].link).toBeUndefined();
+    expect((await request<number>("/notifications/unread-count",a)).data).toBe(1);
+    expect((await request("/notifications/"+second.id+"/read",a,"POST")).status).toBe(404);
+    expect((await request("/notifications/"+first.id+"/read",a,"POST")).status).toBe(204);
+    expect((await request("/notifications/"+first.id+"/read",a,"POST")).status).toBe(204);
+    expect((await request<number>("/notifications/unread-count",a)).data).toBe(0);
+    expect((await request<number>("/notifications/unread-count",b)).data).toBe(1);
+    expect((await request("/notifications/read-all",b,"POST")).status).toBe(204);
+    expect((await request<number>("/notifications/unread-count",b)).data).toBe(0);
+  });
+  it("enforces employee directory scope, bounded pagination, and minimal disclosure", async () => {
+    const a = await token(owner), admin = await token(officer);
+    expect((await request("/directory",a)).status).toBe(403);
+    const global = await request<{rows:{id:string}[];total:number}>("/directory?pageSize=1",admin);
+    expect(global.status).toBe(200); expect(global.data.total).toBe(2); expect(global.data.rows).toHaveLength(1);
+    for (const field of ["email","bankAccountEnc","tin","birthDate","salaryGrade","address"]) expect(global.data.rows[0]).not.toHaveProperty(field);
+    expect((await request("/directory?pageSize=101",admin)).status).toBe(400);
+    expect((await request("/directory?status=unknown",admin)).status).toBe(400);
+    const permission = await db.permission.findUniqueOrThrow({where:{code:"employees.read"}});
+    const supervisor = await db.role.create({data:{code:"SUPERVISOR",description:"Fixture",rolePerms:{create:{permissionId:permission.id}}}});
+    await db.userRole.create({data:{roleId:supervisor.id,userId:owner}});
+    const ownerEmployee = await db.employeePayroll.findUniqueOrThrow({where:{id:ownerLine}});
+    const otherEmployee = await db.employeePayroll.findUniqueOrThrow({where:{id:otherLine}});
+    const own = await request<{rows:{id:string}[];total:number}>("/directory",a);
+    expect(own.data.total).toBe(1); expect(own.data.rows[0].id).toBe(ownerEmployee.employeeId);
+    expect((await request("/directory/"+otherEmployee.employeeId,a)).status).toBe(404);
+    const relation = await db.employeeSupervisorHistory.create({data:{employeeId:otherEmployee.employeeId,supervisorId:ownerEmployee.employeeId,from:day("2020-01-01")}});
+    expect((await request("/directory/"+otherEmployee.employeeId,a)).status).toBe(200);
+    await db.employeeSupervisorHistory.update({where:{id:relation.id},data:{to:day("2020-02-01")}});
+    expect((await request("/directory/"+otherEmployee.employeeId,a)).status).toBe(404);
+    await db.userRole.deleteMany({where:{userId:owner,roleId:supervisor.id}});
   });
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
     const file = await db.generatedFile.create({ data: { name: "fixture.xlsx", mime: "application/octet-stream", storagePath: "reports/fixture", sizeBytes: 8 } });
