@@ -248,6 +248,46 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect(await db.auditLog.count({where:{entityId:leave.id,action:"leave.cancel_pending"}})).toBe(1);
     // Remove synthetic attendance rows so the earlier released payroll fixture remains consistent for subsequent browser tests.
   });
+  it("qualifies review authority, payroll locking, audit rollback and conservative loan diagnosis",async()=>{
+    const a=await token(owner),admin=await token(officer);
+    const employeeId=(await db.employeePayroll.findUniqueOrThrow({where:{id:ownerLine}})).employeeId;
+    const emp=await db.employee.findUniqueOrThrow({where:{id:employeeId}});
+    const role=await db.role.create({data:{code:"HR_OFFICER",description:"Synthetic review"}});
+    const grants=["attendance.read","attendance.adjust","leave.view.team","leave.approve.supervisor","leave.approve.hr","loans.manage"];
+    for(const code of grants){
+      const permission=await db.permission.upsert({where:{code},create:{code,description:"Fixture"},update:{}});
+      await db.rolePermission.create({data:{roleId:role.id,permissionId:permission.id}});
+    }
+    await db.userRole.create({data:{roleId:role.id,userId:officer}});
+    try{
+      const locked=await db.attendanceAdjustment.findFirstOrThrow({where:{employeeId}});
+      expect((await request("/workforce/review/corrections/"+locked.id,a,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(403);
+      expect((await request("/workforce/review/corrections/"+locked.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
+      const dayRow=await db.attendanceDay.create({data:{employeeId,date:day("2026-10-15"),status:"INCOMPLETE",clockIn:480}});
+      const body={kind:"CLOCK_OUT",time:"17:00",reason:"Synthetic correction"};
+      const created=await request<{id:string}>("/workforce/attendance/"+dayRow.id+"/correction",a,"POST",body);
+      expect(created.status).toBe(201);
+      expect((await request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
+      await db.employeeScheduleAssignment.create({data:{employeeId,shiftId:emp.shiftId,from:day("2026-10-01"),to:day("2026-10-31")}});
+      const decisions=await Promise.all([request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"}),request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})]);
+      expect(decisions.map(x=>x.status).sort()).toEqual([201,409]);
+      const row=await db.attendanceDay.findUniqueOrThrow({where:{id:dayRow.id}});
+      expect(row.clockOut).toBe(1020);expect(row.status).toBe("ON_TIME");
+      expect(await db.auditLog.count({where:{entityId:created.data.id,action:"attendance.review_correction"}})).toBe(1);
+      const leaveType=await db.leaveType.findFirstOrThrow();
+      const leave=await db.leaveRequest.create({data:{employeeId,leaveTypeId:leaveType.id,startDate:day("2026-12-03"),endDate:day("2026-12-03"),workingDays:1,reason:"Synthetic"}});
+      expect((await request("/workforce/review/leave/"+leave.id,admin,"POST",{action:"APPROVE",note:"Forward for HR"})).status).toBe(201);
+      expect((await db.leaveRequest.findUniqueOrThrow({where:{id:leave.id}})).status).toBe("PENDING_HR");
+      expect((await request("/workforce/review/leave/"+leave.id,admin,"POST",{action:"APPROVE",note:"Final review"})).status).toBe(409);
+      expect(await db.leaveLedgerEntry.count({where:{refId:leave.id}})).toBe(0);
+      expect((await request("/workforce/review/leave/"+leave.id,admin,"POST",{action:"REJECT",note:"Policy review required"})).status).toBe(201);
+      expect(await db.leaveApproval.count({where:{requestId:leave.id}})).toBe(2);
+      const loan=await db.employeeLoan.findFirstOrThrow({where:{employeeId}});
+      const diagnosis=await request<{evaluable:boolean;issues:string[]}>("/workforce/review/loans/"+loan.id,a);
+      expect(diagnosis.status).toBe(200);expect(diagnosis.data.evaluable).toBe(false);expect(diagnosis.data.issues).toContain("OPENING_BALANCE_UNVERIFIED");
+      expect((await request("/workforce/review/loans/"+loan.id,await token(other))).status).toBe(404);
+    }finally{await db.userRole.deleteMany({where:{roleId:role.id,userId:officer}});}
+  });
   it("returns bounded audit metadata without exposing raw mutation payloads", async () => {
     const audit = await db.auditLog.create({data:{actorId:officer,actorName:"Fixture",action:"fixture.review",entity:"PayrollRun",entityId:runId,requestId:randomUUID(),before:{privateValue:"fixture-secret"},after:{privateValue:"fixture-new"}}});
     const access = await token(officer);
