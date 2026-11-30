@@ -13,8 +13,8 @@ import { Button, Card, ConfirmDialog, DataTable, Field, Input, InfoNote, KPI, Mo
 /* ================= REPORTS ================= */
 const REPORT_TYPES: Array<{ type: ReportType; label: string; desc: string }> = [
   { type: "DTR", label: "Daily Time Record", desc: "CS Form 48-style monthly DTR for one employee" },
-  { type: "ATTENDANCE_SUMMARY", label: "Attendance Summary", desc: "Presence, lates, undertime and OT per employee" },
-  { type: "PAYROLL_REGISTER", label: "Payroll Register", desc: "Full register of a payroll run (earnings & deductions)" },
+  { type: "ATTENDANCE_SUMMARY", label: "Attendance Summary", desc: "Recorded attendance status, days and minute totals by employee" },
+  { type: "PAYROLL_REGISTER", label: "Payroll Register", desc: "Released payroll totals and loan deductions by employee" },
   { type: "REMITTANCE", label: "Remittance Report", desc: "GSIS / PhilHealth / Pag-IBIG / WTax remittances" },
   { type: "EMPLOYEE_LIST", label: "Employee List", desc: "Master list with positions, SG-step and status" },
   { type: "LEAVE_REPORT", label: "Leave Report", desc: "All leave requests with approval stages" },
@@ -23,12 +23,17 @@ const REPORT_TYPES: Array<{ type: ReportType; label: string; desc: string }> = [
 export function ReportsPage() {
   const { user, toast } = useApp();
   const [type, setType] = useState<ReportType>(config.isPreview ? "PAYROLL_REGISTER" : "EMPLOYEE_LIST");
-  const availableTypes = config.isPreview ? REPORT_TYPES : REPORT_TYPES.filter(t => t.type === "EMPLOYEE_LIST" && canSee(user, "employees.read") && (user?.permissions?.includes("*") || user?.roleCodes?.some(role => ["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING","HIRING_MANAGER"].includes(role))));
+  const orgRole=user?.permissions?.includes("*") || user?.roleCodes?.some(role=>["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING"].includes(role));
+  const availableTypes=config.isPreview?REPORT_TYPES:REPORT_TYPES.filter(t=>
+    (t.type==="EMPLOYEE_LIST"&&canSee(user,"employees.read")&&(orgRole||user?.roleCodes?.includes("HIRING_MANAGER")))||
+    (t.type==="PAYROLL_REGISTER"&&canSee(user,"payroll.read"))||
+    (t.type==="ATTENDANCE_SUMMARY"&&canSee(user,"attendance.read")&&orgRole));
+  useEffect(()=>{if(!availableTypes.some(t=>t.type===type)&&availableTypes.length)setType(availableTypes[0].type);},[type,availableTypes.map(t=>t.type).join(",")]);
   const [requesting, setRequesting] = useState(false);
   const [p1, setP1] = useState("");
   const [ym, setYm] = useState(todayISO().slice(0, 7));
   const reports = useApi(() => api.listReports(), []);
-  const runs = useApi(() => api.payrollOverview().then((o) => o.runs).catch(() => []), [], { enabled: config.isPreview });
+  const runs = useApi(() => api.payrollOverview().then((o) => config.isPreview?o.runs:o.runs.filter(r=>r.status==="RELEASED")), [], { enabled: config.isPreview||canSee(user,"payroll.read") });
   const emps = useApi(() => api.listEmployees({ pageSize: 100 }).catch(() => ({ rows: [] as Array<{ id: string; lastName: string; firstName: string }> })), [], { enabled: config.isPreview });
   const loans = useApi(() => api.listLoans({ pageSize: 50 }).catch(() => ({ rows: [] as Array<{ id: string; refNo: string }> })), [], { enabled: config.isPreview });
 
@@ -130,7 +135,7 @@ export function ReportsPage() {
             )}
             {needsYm && <Field label="Month" required><Input type="month" value={ym} onChange={(e) => setYm(e.target.value)} /></Field>}
             <Button className="w-full" onClick={request} loading={requesting} disabled={!availableTypes.length}>Queue report</Button>
-            {!config.isPreview && <InfoNote>Organization-wide employee exports require an organization-wide role and employee-read access. Released payslip PDFs can be requested from the payroll run.</InfoNote>}
+            {!config.isPreview && <InfoNote>Employee and attendance exports require organization-wide access. Registers use released historical snapshots; attendance summaries count recorded days only. Payslip PDFs can be requested from a payroll run.</InfoNote>}
             <InfoNote>Production pipeline: Puppeteer (PDF) + ExcelJS (XLSX) in the worker, private Supabase Storage, expiring signed-URL downloads.</InfoNote>
           </div>
         </Card>
