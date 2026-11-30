@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
@@ -21,6 +21,7 @@ let key: KeyLike;
 let owner = "", other = "", officer = "", runId = "", ownerLine = "", otherLine = "", roleId = "", grantId = "";
 let ownerSlip = "", otherSlip = "", ownerNumber = "", otherNumber = "";
 let storageCalls = 0;
+const uploaded = new Map<string, Buffer>();
 
 async function token(sub: string, options: { iss?: string; aud?: string; exp?: number; omitExpiry?: boolean } = {}) {
   const jwt = new SignJWT({ email: "fictional@example.test", user_metadata: { role: "SYSTEM_ADMIN" } })
@@ -65,6 +66,14 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       if (req.method === "POST" && req.url?.startsWith("/storage/v1/object/sign/hris-private/")) {
         storageCalls++;
         res.end(JSON.stringify({ signedURL: "/object/sign/hris-private/fixture?token=synthetic" })); return;
+      }
+      if (req.method === "POST" && req.url?.startsWith("/storage/v1/object/hris-private/")) {
+        const objectPath = decodeURIComponent(req.url.slice("/storage/v1/object/hris-private/".length));
+        const chunks: Buffer[] = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > 8_000_000) { res.statusCode=413; res.end("{}"); return; } chunks.push(Buffer.from(chunk)); }
+        if (uploaded.has(objectPath)) { res.statusCode=409; res.end("{}"); return; }
+        uploaded.set(objectPath, Buffer.concat(chunks));
+        res.end(JSON.stringify({ Key: "hris-private/" + objectPath, Id: randomUUID() })); return;
       }
       res.statusCode = 404; res.end("{}");
     });
@@ -200,6 +209,61 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect((await request("/directory/"+otherEmployee.employeeId,a)).status).toBe(404);
     await db.userRole.deleteMany({where:{userId:owner,roleId:supervisor.id}});
   });
+  it("returns bounded audit metadata without exposing raw mutation payloads", async () => {
+    const audit = await db.auditLog.create({data:{actorId:officer,actorName:"Fixture",action:"fixture.review",entity:"PayrollRun",entityId:runId,requestId:randomUUID(),before:{privateValue:"fixture-secret"},after:{privateValue:"fixture-new"}}});
+    const access = await token(officer);
+    expect((await request("/audit",access)).status).toBe(403);
+    const permission=await db.permission.create({data:{code:"audit.view",description:"Fixture"}});
+    const grant=await db.rolePermission.create({data:{roleId,permissionId:permission.id}});
+    const page=await request<{rows:{id:string}[];total:number}>("/audit?action=fixture.review",access);
+    expect(page.status).toBe(200);expect(page.data.total).toBe(1);
+    expect(page.data.rows[0].id).toBe(audit.id);
+    expect(page.data.rows[0]).not.toHaveProperty("before");expect(page.data.rows[0]).not.toHaveProperty("after");
+    expect((await request("/audit?pageSize=101",access)).status).toBe(400);
+    await db.rolePermission.delete({where:{id:grant.id}});
+    expect((await request("/audit",access)).status).toBe(403);
+  });
+  it.skipIf(process.env.HRIS_REPORT_WORKER_TEST !== "1")("renders real PDF and XLSX reports through BullMQ, isolated storage and committed notifications", async () => {
+    const permission=await db.permission.findUniqueOrThrow({where:{code:"payroll.read"}});
+    const grant=await db.rolePermission.create({data:{roleId,permissionId:permission.id}});
+    const child=spawn(process.execPath,["--import","tsx","src/main.ts"],{cwd:resolve(process.cwd(),"../worker"),env:{...process.env,HRIS_RECONCILE_QUEUED:"0"},stdio:["ignore","pipe","pipe"]});
+    let logs="";let processError:Error|undefined;
+    child.on("error",e=>{processError=e;});
+    child.stdout?.on("data",chunk=>{logs=(logs+String(chunk)).slice(-12000);});
+    child.stderr?.on("data",chunk=>{logs=(logs+String(chunk)).slice(-12000);});
+    const stopped=new Promise<void>(resolve=>child.once("close",()=>resolve()));
+    const wait=async (condition:()=>Promise<boolean>)=>{
+      for(let n=0;n<180;n++){if(processError)throw processError;if(child.exitCode!==null)throw Error("Synthetic worker exited: "+logs);if(await condition())return;await new Promise(r=>setTimeout(r,250));}
+      throw Error("Synthetic worker condition timed out: "+logs);
+    };
+    try {
+      await wait(async()=>logs.includes("worker.started"));
+      const access=await token(officer);
+      const xlsx=await request<{id:string}>("/reports",access,"POST",{type:"EMPLOYEE_LIST",params:{},paramsLabel:"Synthetic directory"});
+      const pdf=await request<{id:string}>("/reports",access,"POST",{type:"PAYSLIP",params:{employeePayrollId:ownerLine},paramsLabel:"Synthetic payslip"});
+      expect(xlsx.status).toBe(201);expect(pdf.status).toBe(201);
+      const ids=[xlsx.data.id,pdf.data.id];
+      await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===2);
+      const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
+      expect(rows).toHaveLength(2);
+      for(const row of rows){
+        expect(row.file).toBeTruthy();
+        const bytes=uploaded.get(row.file!.storagePath);
+        expect(bytes).toBeDefined();expect(bytes!.length).toBe(row.file!.sizeBytes);
+        expect(bytes!.subarray(0,row.type==="PAYSLIP"?5:2).toString()).toBe(row.type==="PAYSLIP"?"%PDF-":"PK");
+        expect(row.file!.mime).toBe(row.type==="PAYSLIP"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      }
+      expect(await db.notification.count({where:{userId:officer,type:"REPORT",title:"Report ready"}})).toBe(2);
+      expect(await db.auditLog.count({where:{entityId:{in:ids},action:"report.request"}})).toBe(2);
+      expect(uploaded.size).toBe(2);
+      console.log("Real report worker PDF and XLSX artifact pipeline passed against synthetic storage");
+    } finally {
+      child.kill("SIGTERM");
+      const forced=setTimeout(()=>child.kill("SIGKILL"),5000);
+      await stopped;clearTimeout(forced);
+      await db.rolePermission.delete({where:{id:grant.id}});
+    }
+  },120_000);
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
     const file = await db.generatedFile.create({ data: { name: "fixture.xlsx", mime: "application/octet-stream", storagePath: "reports/fixture", sizeBytes: 8 } });
     await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", requestedBy: officer, status: "DONE", fileId: file.id } });
