@@ -262,16 +262,26 @@ export class PayrollController {
   @RequirePermissions("payroll.export")
   async bankFile(@Param("id") id: string, @CurrentUser() u: AuthUser) {
     const run = await this.prisma.payrollRun.findUnique({
-      where: { id }, include: { period: true, lines: { include: { employee: true } } },
+      where: { id }, include: { period: true, lines: { orderBy: { id: "asc" }, select: { snapshot: true, net: true } } },
     });
     if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
     if (run.status !== "RELEASED") throw new ConflictException({ code: "INVALID_STATE", message: "Only RELEASED runs export." });
-    const rows = run.lines.map((l) =>
-      [l.employee.employeeNo, l.employee.bankAccountEnc ? "on-file" : "—", (l.snapshot as { name: string }).name, l.net.toString()].join(","));
+    const cell = (value: string) => {
+      // Quote delimiters and neutralize spreadsheet formula prefixes in user-originated text.
+      const safe = /^[\s\uFEFF]*[=+@-]/.test(value) || /^[\t\r\n]/.test(value) ? "'" + value : value;
+      return '"' + safe.replace(/"/g, '""') + '"';
+    };
+    const rows = run.lines.map(line => {
+      const snap = line.snapshot;
+      if (!snap || typeof snap !== "object" || Array.isArray(snap)) throw new ConflictException({ code: "SNAPSHOT_REVIEW_REQUIRED", message: "Payroll snapshot requires review." });
+      const name = snap.fullName ?? snap.name;
+      if (typeof name !== "string" || typeof snap.employeeNo !== "string") throw new ConflictException({ code: "SNAPSHOT_REVIEW_REQUIRED", message: "Payroll snapshot requires review." });
+      return [cell(snap.employeeNo), cell(name), line.net.toString()].join(",");
+    });
     await writeAudit(this.prisma, {
       actorId: u.sub, actorName: u.fullName, action: "payroll.bank_export", entity: "PayrollRun",
       entityId: id, after: { records: run.lines.length }, requestId: `${Date.now()}`,
     });
-    return `Employee No,Account,Name,Net\n${rows.join("\n")}`;
+    return { filename: `payroll_reconciliation_${id}.csv`, csv: ["Employee No,Name,Net (PHP)", ...rows].join("\r\n") };
   }
 }
