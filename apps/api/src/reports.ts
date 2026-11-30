@@ -11,7 +11,7 @@ import { withDeliveryDeadline } from "./queue-delivery";
 import { createClient } from "@supabase/supabase-js";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, writeAudit } from "./platform";
-import { canGenerateReport, reportRequest } from "../../../packages/report-processing/src/policy";
+import { canAccessReport, reportRequest } from "../../../packages/report-processing/src/policy";
 
 const reportConnection = new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 });
 const queue = new Queue("reports", { connection: reportConnection });
@@ -36,7 +36,7 @@ export class ReportsController implements OnModuleDestroy {
     const parsed = reportRequest.safeParse(body);
     if (!parsed.success) throw new BadRequestException({ code: "INVALID_REPORT", message: "Unsupported report type or parameters." });
     const input = parsed.data;
-    if (!canGenerateReport(user.permissions, input.type))
+    if (!canAccessReport(user.permissions, user.roleCodes, input.type))
       throw new ForbiddenException({ code: "FORBIDDEN", message: "Missing report data capability." });
     const run = await this.prisma.$transaction(async (tx) => {
       if (input.type === "PAYSLIP") {
@@ -57,7 +57,7 @@ export class ReportsController implements OnModuleDestroy {
   @RequirePermissions("reports.view")
   async retryDelivery(@Param("id") id: string, @CurrentUser() user: AuthUser) {
     const run = await this.prisma.reportRun.findUnique({ where: { id } });
-    if (!run || run.requestedBy !== user.sub || !canGenerateReport(user.permissions, run.type))
+    if (!run || run.requestedBy !== user.sub || !canAccessReport(user.permissions, user.roleCodes, run.type))
       throw new NotFoundException({ code: "NOT_FOUND", message: "Report not found." });
     if (run.status !== "QUEUED")
       throw new ConflictException({ code: "INVALID_STATE", message: "Only queued reports can resume delivery." });
@@ -68,7 +68,7 @@ export class ReportsController implements OnModuleDestroy {
   @Get()
   @RequirePermissions("reports.view")
   async list(@CurrentUser() user: AuthUser) {
-    const types = ["EMPLOYEE_LIST", "PAYSLIP"].filter(type => canGenerateReport(user.permissions, type));
+    const types = ["EMPLOYEE_LIST", "PAYSLIP"].filter(type => canAccessReport(user.permissions, user.roleCodes, type));
     const rows = await this.prisma.reportRun.findMany({
       where: { requestedBy: user.sub, type: { in: types } }, orderBy: { createdAt: "desc" }, take: 50,
       include: { file: { select: { id: true, name: true, mime: true, sizeBytes: true, createdAt: true } } },
@@ -88,7 +88,7 @@ export class ReportsController implements OnModuleDestroy {
     const file = await this.prisma.generatedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new NotFoundException({ code: "NOT_FOUND", message: "File not found." });
     const run = await this.prisma.reportRun.findFirst({ where: { fileId } });
-    if (!run || run.status !== "DONE" || !canGenerateReport(user.permissions, run.type) || (run.requestedBy !== user.sub && !user.permissions.has("*")))
+    if (!run || run.status !== "DONE" || !canAccessReport(user.permissions, user.roleCodes, run.type) || (run.requestedBy !== user.sub && !user.permissions.has("*")))
       throw new ForbiddenException({ code: "FORBIDDEN", message: "Not your report." });
     const { data, error } = await storage.storage.from("hris-private").createSignedUrl(file.storagePath, 300);
     if (error || !data) throw new NotFoundException({ code: "FILE_UNAVAILABLE", message: "Signed URL failed." });
