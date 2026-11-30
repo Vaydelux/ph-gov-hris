@@ -4,7 +4,7 @@ import { Link, Navigate, useNavigate } from "react-router-dom";
 import api from "../lib/api";
 import { config } from "../lib/config";
 import { fmtDateMed } from "../lib/core";
-import { useApp } from "../state/store";
+import { canSee, useApp } from "../state/store";
 import { Button, Field, FlagBar, Input, SealMark, StatusChip, Tag, Textarea } from "../components/ui";
 
 function AuthFrame({ children, title, sub }: { children: React.ReactNode; title: string; sub?: string }) {
@@ -71,7 +71,7 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  if (user) return <Navigate to="/dashboard" replace />;
+  if (user) return <Navigate to={config.isPreview ? "/dashboard" : canSee(user, "payroll.read") ? "/payroll" : "/payslips"} replace />;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setError("");
@@ -79,7 +79,7 @@ export function LoginPage() {
       const u = await api.login(email, password);
       setUser(u);
       toast(`Welcome back, ${u.fullName.split(" ")[0]}`, "success", `Signed in as ${u.role.replace(/_/g, " ")}.`);
-      nav("/dashboard");
+      nav(config.isPreview ? "/dashboard" : canSee(u, "payroll.read") ? "/payroll" : "/payslips");
     } catch (err) { setError(err instanceof Error ? err.message : "Sign-in failed."); }
     finally { setBusy(false); }
   };
@@ -100,8 +100,8 @@ export function LoginPage() {
           </div>
         </Field>
         <div className="flex items-center justify-between">
-          <Link to="/forgot-password" className="text-[13px] font-semibold text-royal-600 hover:text-royal-700">Forgot password?</Link>
-          <span className="text-[12px] text-ink-400">Password for all demo accounts: <code className="rounded bg-ink-100 px-1.5 py-0.5 font-bold text-navy-900">hris2025</code></span>
+          {config.isPreview ? <Link to="/forgot-password" className="text-[13px] font-semibold text-royal-600 hover:text-royal-700">Forgot password?</Link> : <span className="text-[12px] text-ink-500">Password recovery: contact your administrator.</span>}
+          {config.isPreview && <span className="text-[12px] text-ink-400">Password for all demo accounts: <code className="rounded bg-ink-100 px-1.5 py-0.5 font-bold text-navy-900">hris2025</code></span>}
         </div>
         <Button type="submit" size="lg" className="w-full" loading={busy} icon={ArrowRight}>Sign in to HRIS</Button>
       </form>
@@ -128,6 +128,7 @@ export function LoginPage() {
   );
 }
 export function ForgotPasswordPage() {
+  if (!config.isPreview) return <Navigate to="/login" replace />;
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
