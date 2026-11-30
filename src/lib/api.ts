@@ -220,3 +220,10 @@ export function fetchDirectoryEmployee(id:string) { return http<DirectoryRow>("G
 export function fetchPayrollReconciliation(id:string) {
   return http<{balanced:boolean;evaluated:boolean;discrepancies:string[];counts:Record<string,number>;amounts:Record<string,number>}>("GET","/payroll/"+encodeURIComponent(id)+"/reconciliation");
 }
+
+export interface WorkforceRow {id:string; employeeName?:string; employeeNo?:string; date?:string;clockIn?:number|null;clockOut?:number|null;totalMin?:number;finalized?:boolean;status?:string;typeName?:string;startDate?:string;endDate?:string;workingDays?:number;refNo?:string;balanceCents?:number;type?:string;daysH?:number;at?:string}
+export function fetchWorkforce(domain:"attendance"|"leave"|"loans"|"leave/ledger",query:{mine:boolean;page:number;month?:string}) {return http<{rows:WorkforceRow[];total:number;page:number;pageSize:number}>("GET","/workforce/"+domain+qs(query));}
+export function fetchWorkforceSummary(){return http<{asOf:string;attendanceRows:number;pendingLeave:number;activeLoans:number;unreadNotifications:number}>("GET","/workforce/summary");}
+export function fetchLoanLedger(id:string,mine:boolean){return http<{rows:{id:string;type:string;amountCents:number;at:string}[];total:number;loan:{balanceCents:number}}> ("GET","/workforce/loans/"+encodeURIComponent(id)+"/ledger"+qs({mine}));}
+export function requestClockCorrection(id:string,input:{kind:"CLOCK_IN"|"CLOCK_OUT";time:string;reason:string}){return http<{id:string;status:string}>("POST","/workforce/attendance/"+encodeURIComponent(id)+"/correction",input);}
+export function cancelPendingLeave(id:string){return http<{id:string;status:string}>("POST","/workforce/leave/"+encodeURIComponent(id)+"/cancel");}
