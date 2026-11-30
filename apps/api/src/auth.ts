@@ -8,7 +8,7 @@
  *    central guard — no scattered `role === "ADMIN"` logic.
  */
 import {
-  type CanActivate, createParamDecorator, ExecutionContext, ForbiddenException, Injectable,
+  type CanActivate, createParamDecorator, ExecutionContext, ForbiddenException, Inject, Injectable,
   SetMetadata, UnauthorizedException,
 } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
@@ -29,7 +29,7 @@ const jwks = createRemoteJWKSet(new URL(env.SUPABASE_JWKS_URL));
 
 @Injectable()
 export class SupabaseAuthGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<Request & { user?: AuthUser }>();
@@ -38,7 +38,7 @@ export class SupabaseAuthGuard implements CanActivate {
     if (!token) throw new UnauthorizedException({ code: "UNAUTHORIZED", message: "Missing bearer token." });
     let sub: string; let email: string;
     try {
-      const { payload } = await jwtVerify(token, jwks, { audience: "authenticated" });
+      const { payload } = await jwtVerify(token, jwks, { audience: "authenticated", issuer: env.SUPABASE_URL.replace(/\/$/, "") + "/auth/v1", algorithms: ["RS256", "ES256"], requiredClaims: ["sub", "exp", "iat"] });
       if (typeof payload.sub !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.sub)) throw new Error("Invalid subject");
       sub = payload.sub;
       email = typeof payload.email === "string" ? payload.email : "";
@@ -66,7 +66,7 @@ export class SupabaseAuthGuard implements CanActivate {
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
-  constructor(private readonly reflector: Reflector) {}
+  constructor(@Inject(Reflector) private readonly reflector: Reflector) {}
   canActivate(ctx: ExecutionContext): boolean {
     const required = this.reflector.getAllAndOverride<string[]>(PERMS_KEY, [ctx.getHandler(), ctx.getClass()]);
     if (!required?.length) return true;
