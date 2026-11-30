@@ -122,13 +122,19 @@ jobs:
         run: pnpm --filter @gov-hris/api exec vitest run src/payroll.postgres.test.ts
 
   scale:
-    name: Synthetic payroll scale (${{ matrix.employees }} employees)
+    name: Synthetic payroll scale (${{ matrix.employees }} employees; ${{ matrix.profile }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         employees: [100, 500, 1000, 2500, 5000, 10000]
+        profile: [uniform]
+        include:
+          - employees: 1000
+            profile: mixed
+          - employees: 10000
+            profile: mixed
     services:
       postgres:
         image: postgres:16
@@ -153,6 +159,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379
       HRIS_POSTGRES_TEST: "1"
       HRIS_SCALE_SIZE: "${{ matrix.employees }}"
+      HRIS_SCALE_MIXED: "${{ matrix.profile == 'mixed' && '1' || '0' }}"
     steps:
       - uses: actions/checkout@v4
         with:
