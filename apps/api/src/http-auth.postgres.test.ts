@@ -330,6 +330,8 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const grant=await db.rolePermission.create({data:{roleId,permissionId:permission.id}});
     const attendancePermission=await db.permission.findUniqueOrThrow({where:{code:"attendance.read"}});
     const attendanceGrant=await db.rolePermission.create({data:{roleId,permissionId:attendancePermission.id}});
+    const settingsPermission=await db.permission.findUniqueOrThrow({where:{code:"settings.manage"}});
+    const settingsGrant=await db.rolePermission.create({data:{roleId,permissionId:settingsPermission.id}});
     const child=spawn(process.execPath,["--import","tsx","src/main.ts"],{cwd:resolve(process.cwd(),"../worker"),env:{...process.env,HRIS_RECONCILE_QUEUED:"0"},stdio:["ignore","pipe","pipe"]});
     let logs="";let processError:Error|undefined;
     child.on("error",e=>{processError=e;});
@@ -350,6 +352,7 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       const attendance=await request<{id:string}>("/reports",access,"POST",{type:"ATTENDANCE_SUMMARY",params:{ym:"2026-11"},paramsLabel:"Synthetic monthly attendance"});
       expect(register.status).toBe(201);expect(attendance.status).toBe(201);
       expect((await request("/reports",await token(owner),"POST",{type:"ATTENDANCE_SUMMARY",params:{ym:"2026-11"},paramsLabel:"Unauthorized"})).status).toBe(403);
+      await wait(async()=>{const probe=await request<{workerSignal:{status:string}}>("/operations/queue-health",access);return probe.status===200&&probe.data.workerSignal.status==="recent";});
       const ids=[xlsx.data.id,pdf.data.id,register.data.id,attendance.data.id];
       await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===4);
       const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
@@ -396,7 +399,7 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       child.kill("SIGTERM");
       const forced=setTimeout(()=>child.kill("SIGKILL"),5000);
       await stopped;clearTimeout(forced);
-      await db.rolePermission.deleteMany({where:{id:{in:[grant.id,attendanceGrant.id]}}});
+      await db.rolePermission.deleteMany({where:{id:{in:[grant.id,attendanceGrant.id,settingsGrant.id]}}});
     }
   },120_000);
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
