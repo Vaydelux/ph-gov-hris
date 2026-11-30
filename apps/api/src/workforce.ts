@@ -102,7 +102,8 @@ export class WorkforceController {
     const iso=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{const d=new Date(s+"T00:00:00Z");return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;});
     const input=parse(z.object({leaveTypeId:z.string().uuid(),startDate:iso,endDate:iso,reason:z.string().trim().min(5).max(500)}).strict(),raw);
     const start=new Date(input.startDate+"T00:00:00Z"),end=new Date(input.endDate+"T00:00:00Z");
-    const today=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
+    const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+    const today=["year","month","day"].map(k=>parts.find(p=>p.type===k)?.value).join("-");
     if(input.startDate<today||end<start||end.getTime()-start.getTime()>30*86400000||start.getUTCFullYear()!==end.getUTCFullYear())
       throw new BadRequestException({code:"INVALID_DATES",message:"Select a current or future period of at most 31 calendar days within one year."});
     const review=(message:string):never=>{throw new ConflictException({code:"LEAVE_REVIEW_REQUIRED",message});};
@@ -115,7 +116,7 @@ export class WorkforceController {
       const type=await db.leaveType.findUnique({where:{id:input.leaveTypeId},include:{policies:{where:{effectiveFrom:{lte:end}},take:1001}}});
       if(!type?.active||type.requiresDoc||type.policies.length>1000)review("Leave type requires manual or document review.");
       const shifts=await db.employeeScheduleAssignment.findMany({where:{employeeId:me.id,from:{lte:end},OR:[{to:null},{to:{gte:start}}]},include:{shift:true},take:2});
-      if(shifts.length!==1||shifts[0].from>start||(shifts[0].to&&shifts[0].to<end)||shifts[0].shift.endMin<=shifts[0].shift.startMin)review("A single effective ordinary shift is required.");
+      if(shifts.length!==1||shifts[0].from>start||(shifts[0].to&&shifts[0].to<end)||shifts[0].shift.endMin<=shifts[0].shift.startMin||shifts[0].shift.startMin<0||shifts[0].shift.endMin>1440)review("A single effective ordinary shift is required.");
       const holidays=await db.holiday.findMany({where:{date:{gte:start,lte:end}},select:{date:true}});
       const days=workingDaysInclusive(input.startDate,input.endDate,new Set(holidays.map(h=>date(h.date))));
       if(days<=0)review("No working days in selected date range.");
@@ -127,7 +128,7 @@ export class WorkforceController {
       const final=diagnoseLeave(employee.appointmentType,end,type!.policies,entries);
       if(!initial.evaluable||!final.evaluable||initial.policyId!==final.policyId||initial.balanceDaysH===null)review("Effective policy or ledger requires review.");
       const pending=await db.leaveRequest.aggregate({where:{employeeId:me.id,leaveTypeId:type!.id,status:{in:["PENDING_SUPERVISOR","PENDING_HR"]}},_sum:{workingDays:true}});
-      if(initial.balanceDaysH!<((pending._sum.workingDays??0)+days)*100)review("Recorded balance is insufficient after existing pending requests.");
+      if(initial.balanceDaysH! <((pending._sum.workingDays??0)+days)*100)review("Recorded balance is insufficient after existing pending requests.");
       const request=await db.leaveRequest.create({data:{employeeId:me.id,leaveTypeId:type!.id,startDate:start,endDate:end,workingDays:days,reason:input.reason}});
       await writeAudit(db,{actorId:user.sub,actorName:user.fullName,entity:"LeaveRequest",entityId:request.id,action:"leave.file_pending",after:{status:request.status,workingDays:days,policyId:initial.policyId},requestId:randomUUID()});
       return {id:request.id,status:request.status,workingDays:days};
