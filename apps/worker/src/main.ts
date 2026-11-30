@@ -110,7 +110,41 @@ const reportsWorker = new Worker(
       ws.addRow([]);
       if (run.type === "EMPLOYEE_LIST") {
         ws.addRow(["Employee No", "Name", "Grade-Step", "Status"]);
-        for (const e of await prisma.employee.findMany()) ws.addRow([e.employeeNo, `${e.lastName}, ${e.firstName}`, `${e.salaryGrade}-${e.salaryStep}`, e.status]);
+        const employees=await prisma.employee.findMany({select:{employeeNo:true,lastName:true,firstName:true,salaryGrade:true,salaryStep:true,status:true},orderBy:{employeeNo:"asc"},take:10001});
+        if(employees.length>10000)throw new Error("Report row limit exceeded");
+        for (const e of employees) ws.addRow([e.employeeNo, `${e.lastName}, ${e.firstName}`, `${e.salaryGrade}-${e.salaryStep}`, e.status]);
+      }
+      if(parsed.data.type==="PAYROLL_REGISTER"){
+        const run=await prisma.payrollRun.findFirst({where:{id:parsed.data.params.runId,status:"RELEASED"},select:{id:true,period:{select:{label:true}},lines:{orderBy:{id:"asc"},take:10001,select:{snapshot:true,gross:true,totalDeduct:true,net:true,loan:true}}}});
+        if(!run||run.lines.length>10000)throw new Error("Released register unavailable or row limit exceeded");
+        ws.addRow(["Released period",run.period.label]);
+        ws.addRow(["Employee No","Name","Gross PHP (exact decimal text)","Deductions PHP","Net PHP","Loan PHP"]);
+        for(const line of run.lines){
+          const snap=line.snapshot;
+          if(!snap||typeof snap!=="object"||Array.isArray(snap))throw new Error("Invalid historical snapshot");
+          const name=snap.fullName??snap.name;
+          if(typeof name!=="string"||typeof snap.employeeNo!=="string")throw new Error("Incomplete historical snapshot");
+          ws.addRow([snap.employeeNo,name,line.gross.toFixed(2),line.totalDeduct.toFixed(2),line.net.toFixed(2),line.loan.toFixed(2)]);
+        }
+      }
+      if(parsed.data.type==="ATTENDANCE_SUMMARY"){
+        const [y,m]=parsed.data.params.ym.split("-").map(Number);
+        const groups=await prisma.attendanceDay.groupBy({by:["employeeId","status"],where:{date:{gte:new Date(Date.UTC(y,m-1,1)),lt:new Date(Date.UTC(y,m,1))}},_count:{_all:true},_sum:{totalMin:true,lateMin:true,undertimeMin:true,otMin:true},orderBy:[{employeeId:"asc"},{status:"asc"}],take:100001});
+        if(groups.length>100000)throw new Error("Attendance group limit exceeded");
+        const ids=[...new Set(groups.map(g=>g.employeeId))];
+        if(ids.length>10000)throw new Error("Report employee limit exceeded");
+        const employees=new Map<string,{employeeNo:string;firstName:string;lastName:string}>();
+        for(let i=0;i<ids.length;i+=500){
+          const rows=await prisma.employee.findMany({where:{id:{in:ids.slice(i,i+500)}},select:{id:true,employeeNo:true,firstName:true,lastName:true}});
+          for(const row of rows)employees.set(row.id,row);
+        }
+        ws.addRow(["Month",parsed.data.params.ym,"Recorded days only; no inferred absences"]);
+        ws.addRow(["Employee No","Current name","Recorded status","Days","Worked minutes","Late minutes","Undertime minutes","OT minutes"]);
+        for(const group of groups){
+          const e=employees.get(group.employeeId);
+          if(!e)throw new Error("Attendance employee missing");
+          ws.addRow([e.employeeNo,e.firstName+" "+e.lastName,group.status,group._count._all,group._sum.totalMin??0,group._sum.lateMin??0,group._sum.undertimeMin??0,group._sum.otMin??0]);
+        }
       }
       buffer = Buffer.from(await wb.xlsx.writeBuffer());
       fileName = `${run.type.toLowerCase()}_${reportId}.xlsx`; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
