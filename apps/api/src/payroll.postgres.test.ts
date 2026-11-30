@@ -270,4 +270,37 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       expect(await peer.notification.count({ where: { userId: user } })).toBe(0);
     } finally { await db.$executeRawUnsafe('ALTER TABLE "Notification" DROP CONSTRAINT "' + constraint + '"'); }
   });
+  it.skipIf(process.env.HRIS_REDIS_TEST !== "1")("reconciles audited missing queue jobs without reviving terminal or unaudited records", async () => {
+    if (process.env.REDIS_URL !== "redis://127.0.0.1:6379") throw new Error("Disposable Redis required");
+    const { Queue } = await import("bullmq");
+    const { reconcileQueued } = await import("../../worker/src/reconcile");
+    const connection = { host: "127.0.0.1", port: 6379, maxRetriesPerRequest: 1 };
+    const queues = { payroll: new Queue("reconcile-payroll-" + randomUUID(), { connection }), reports: new Queue("reconcile-reports-" + randomUUID(), { connection }) };
+    const old = new Date(Date.now() - 600_000);
+    const user = randomUUID();
+    const audit = (entity: string, entityId: string, action: string) => db.auditLog.create({ data: { entity, entityId, action, actorId: user, actorName: "Fixture", requestId: randomUUID() } });
+    try {
+      const period = await newPeriod();
+      const payroll = await db.payrollRun.create({ data: { periodId: period.id, status: "QUEUED", idempotencyKey: randomUUID(), log: [], createdAt: old } });
+      const report = await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", status: "QUEUED", requestedBy: user, createdAt: old } });
+      const unaudited = await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", status: "QUEUED", requestedBy: user, createdAt: old } });
+      const failed = await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", status: "FAILED", requestedBy: user, createdAt: old } });
+      await Promise.all([audit("PayrollRun", payroll.id, "payroll.queue_generate"), audit("ReportRun", report.id, "report.request"), audit("ReportRun", failed.id, "report.request")]);
+      const cursor = {};
+      const first = await reconcileQueued(db, queues, cursor);
+      expect(first.enqueued).toBe(2);
+      expect(first.review).toBe(1);
+      expect(first.errors).toBe(0);
+      const second = await reconcileQueued(peer, queues, cursor);
+      expect(second.enqueued).toBe(0);
+      expect(second.existing).toBe(2);
+      expect(await queues.payroll.getWaitingCount()).toBe(1);
+      expect(await queues.reports.getWaitingCount()).toBe(1);
+      expect(await queues.reports.getJob("report-" + unaudited.id)).toBeUndefined();
+      expect(await queues.reports.getJob("report-" + failed.id)).toBeUndefined();
+      expect(await queues.payroll.getJob("generate-" + payroll.id)).toBeDefined();
+    } finally {
+      await Promise.all(Object.values(queues).map(async queue => { await queue.obliterate({ force: true }); await queue.close(); }));
+    }
+  });
 });
