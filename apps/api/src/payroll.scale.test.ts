@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { computeRun } from "../../../packages/payroll-processing/src/compute-run";
 
 const size = Number(process.env.HRIS_SCALE_SIZE ?? 0);
-const enabled = process.env.HRIS_POSTGRES_TEST === "1" && [100, 500, 1000, 2500].includes(size);
+const enabled = process.env.HRIS_POSTGRES_TEST === "1" && [100, 500, 1000, 2500, 5000, 10000].includes(size);
 const day = (s: string) => new Date(s + "T00:00:00Z");
 let db: PrismaClient | undefined;
 
@@ -93,5 +93,5 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     expect(await prisma.auditLog.count({ where: { entityId: run.id, action: "payroll.release" } })).toBe(1);
     expect(releaseQueries).toBeLessThan(50 + Math.ceil(size / 100) * 10);
     console.log(JSON.stringify({ benchmark: "synthetic-payroll-lifecycle", employees: size, attendanceRows: size * 20, elapsedMs, computeQueries, releaseMs, releaseQueries }));
-  }, 120_000);
+  }, 240_000);
 });
