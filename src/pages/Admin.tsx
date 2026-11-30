@@ -148,14 +148,15 @@ export function ReportsPage() {
 
 /* ================= NOTIFICATIONS ================= */
 export function NotificationsPage() {
+  const { toast } = useApp();
   const r = useApi(() => api.myNotifications(), []);
   return (
     <div>
       <PageHeader title="Notifications" sub="In-system notifications for leave, payroll, loans, recruitment and reports."
-        actions={<Button variant="outline" onClick={async () => { await api.markAllRead(); r.reload(); }}>Mark all read</Button>} />
+        actions={<Button variant="outline" onClick={async () => { try { await api.markAllRead(); r.reload(); } catch (e) { toast(e instanceof Error ? e.message : "Unable to acknowledge notifications", "error"); } }}>Mark all read</Button>} />
       <Card pad={false} className="anim-fade-up max-w-3xl">
         {(r.data ?? []).map((n) => (
-          <button key={n.id} onClick={async () => { await api.markRead(n.id); r.reload(); }}
+          <button key={n.id} onClick={async () => { try { await api.markRead(n.id); r.reload(); } catch (e) { toast(e instanceof Error ? e.message : "Unable to acknowledge notification", "error"); } }}
             className={`flex w-full items-start gap-3 border-b border-ink-100 px-5 py-4 text-left transition-colors last:border-0 hover:bg-royal-50/50 ${!n.read ? "bg-royal-50/40" : ""}`}>
             <span className={`mt-0.5 rounded-md p-2 ${n.read ? "bg-ink-100 text-ink-400" : "bg-royal-100 text-royal-600"}`}><Bell size={15} /></span>
             <span className="min-w-0 flex-1">
@@ -166,7 +167,8 @@ export function NotificationsPage() {
             {!n.read && <span className="mt-2 size-2 shrink-0 rounded-full bg-royal-500" />}
           </button>
         ))}
-        {(r.data ?? []).length === 0 && !r.loading && <p className="px-5 py-12 text-center text-sm text-ink-400">No notifications.</p>}
+        {r.error && <div className="p-4 text-sm text-red-600">{r.error} <Button onClick={r.reload} size="sm" variant="outline">Retry</Button></div>}
+        {(r.data ?? []).length === 0 && !r.loading && !r.error && <p className="px-5 py-12 text-center text-sm text-ink-400">No notifications.</p>}
       </Card>
     </div>
   );
