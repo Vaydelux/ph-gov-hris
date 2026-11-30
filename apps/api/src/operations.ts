@@ -24,8 +24,11 @@ export class OperationsController{
     await withDeliveryDeadline(()=>redis.ping(),2500);
     for(const name of ["payroll","reports","dlq"]){const q=new Queue(name,{connection:redis,skipVersionCheck:true});q.on("error",()=>undefined);queues.push(q);}
     const counts=await withDeliveryDeadline(()=>Promise.all(queues.map(q=>q.getJobCounts("waiting","active","delayed","failed","completed","paused"))),2500);
-    return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"ok",queues:Object.fromEntries(queues.map((q,i)=>[q.name,counts[i]]))};
-   }catch{return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"unavailable",queues:{}};}
+    const stamp=await withDeliveryDeadline(()=>redis.get("hris:worker:heartbeat:v1"),2500);
+    const ageMs=stamp&&/^\d{13}$/.test(stamp)?Date.now()-Number(stamp):null;
+    const workerFresh=ageMs!==null&&ageMs>=-5000&&ageMs<=45000;
+    return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"ok",queues:Object.fromEntries(queues.map((q,i)=>[q.name,counts[i]])),workerSignal:{status:workerFresh?"recent":"unknown",ageSeconds:workerFresh?Math.max(0,Math.floor(ageMs!/1000)):null}};
+   }catch{return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"unavailable",queues:{},workerSignal:{status:"unknown",ageSeconds:null}};}
    finally{redis.disconnect();await withDeliveryDeadline(()=>Promise.allSettled(queues.map(q=>q.close())),1000).catch(()=>undefined);}
   };
   this.probeInFlight=work().then(value=>{this.lastProbe={at:Date.now(),value};return value;}).finally(()=>{this.probeInFlight=undefined;});
