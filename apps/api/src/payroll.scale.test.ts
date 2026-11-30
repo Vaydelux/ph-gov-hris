@@ -88,6 +88,7 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     const releaseQueries = queries - beforeRelease;
     expect(await prisma.payslip.count({ where: { payroll: { runId: run.id } } })).toBe(size);
     expect(await prisma.loanLedgerEntry.count({ where: { refId: run.id, actorId } })).toBe(size / 5);
+    expect(await prisma.employeeLoan.count({where:{balance:"900",status:"ACTIVE"}})).toBe(size/5);
     expect(await prisma.attendanceDay.count({ where: { finalized: true } })).toBe(size * 20);
     expect(await prisma.auditLog.count({ where: { entityId: run.id, action: "payroll.release" } })).toBe(1);
     expect(releaseQueries).toBeLessThan(50 + Math.ceil(size / 100) * 10);
