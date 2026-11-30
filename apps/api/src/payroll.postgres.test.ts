@@ -239,4 +239,35 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       await queue.close();
     }
   });
+  it("commits one report file and notification under competing finalization attempts", async () => {
+    const { finalizeReport } = await import("../../../packages/report-processing/src/finalize-report");
+    const user = randomUUID();
+    const run = await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", requestedBy: user, status: "PROCESSING" } });
+    const artifact = (name: string) => ({ name, mime: "application/pdf", storagePath: "fixture/" + run.id + "/" + name, sizeBytes: 100 });
+    const results = await Promise.all([finalizeReport(db, run.id, artifact("a.pdf")), finalizeReport(peer, run.id, artifact("b.pdf"))]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const saved = await db.reportRun.findUniqueOrThrow({ where: { id: run.id }, include: { file: true } });
+    expect(saved.status).toBe("DONE");
+    expect(saved.file?.storagePath).toBe(artifact(results[0] ? "a.pdf" : "b.pdf").storagePath);
+    expect(await db.generatedFile.count({ where: { storagePath: { startsWith: "fixture/" + run.id + "/" } } })).toBe(1);
+    expect(await db.notification.count({ where: { userId: user } })).toBe(1);
+    expect(await finalizeReport(peer, run.id, artifact("replay.pdf"))).toBe(false);
+    expect(await db.notification.count({ where: { userId: user } })).toBe(1);
+  });
+  it("rolls back report status and metadata when the notification write fails", async () => {
+    const { finalizeReport } = await import("../../../packages/report-processing/src/finalize-report");
+    const user = randomUUID();
+    const run = await db.reportRun.create({ data: { type: "EMPLOYEE_LIST", params: {}, paramsLabel: "Fixture", requestedBy: user, status: "PROCESSING" } });
+    const artifact = { name: "fixture.pdf", mime: "application/pdf", storagePath: "fixture/" + run.id, sizeBytes: 100 };
+    const constraint = "ci_reject_notification_" + run.id.replaceAll("-", "");
+    await db.$executeRawUnsafe('ALTER TABLE "Notification" ADD CONSTRAINT "' + constraint + '" CHECK ("userId" <> \'' + user + '\'::uuid)');
+    try {
+      await expect(finalizeReport(db, run.id, artifact)).rejects.toThrow();
+      const original = await peer.reportRun.findUniqueOrThrow({ where: { id: run.id } });
+      expect(original.status).toBe("PROCESSING");
+      expect(original.fileId).toBeNull();
+      expect(await peer.generatedFile.count({ where: { storagePath: artifact.storagePath } })).toBe(0);
+      expect(await peer.notification.count({ where: { userId: user } })).toBe(0);
+    } finally { await db.$executeRawUnsafe('ALTER TABLE "Notification" DROP CONSTRAINT "' + constraint + '"'); }
+  });
 });
