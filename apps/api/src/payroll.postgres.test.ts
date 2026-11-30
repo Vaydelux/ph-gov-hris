@@ -1,0 +1,117 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { PrismaClient } from "@prisma/client";
+import type { PayrollService } from "./payroll";
+import type { AuthUser } from "./auth";
+import { randomUUID } from "node:crypto";
+
+const enabled = process.env.HRIS_POSTGRES_TEST === "1";
+const actor: AuthUser = {
+  sub: randomUUID(), email: "officer@example.test", fullName: "Synthetic Officer",
+  roleCodes: [], permissions: new Set(["payroll.verify", "payroll.approve", "payroll.release"]),
+};
+let db: PrismaClient;
+let peer: PrismaClient;
+let Service: typeof PayrollService;
+function service(client: PrismaClient) {
+  // Test actual service methods without constructing a Redis queue; none of these methods uses it.
+  const instance = Object.create(Service.prototype) as PayrollService;
+  Object.defineProperty(instance, "prisma", { value: client });
+  return instance;
+}
+const day = (s: string) => new Date(s + "T00:00:00Z");
+
+describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
+  beforeAll(async () => {
+    const url = new URL(process.env.DATABASE_URL ?? "");
+    if (url.hostname !== "127.0.0.1" || url.pathname !== "/hris_ci" ||
+        process.env.DIRECT_URL !== process.env.DATABASE_URL)
+      throw new Error("Refusing integration tests outside the disposable loopback database");
+    const { PrismaClient } = await import("@prisma/client");
+    ({ PayrollService: Service } = await import("./payroll"));
+    db = new PrismaClient();
+    peer = new PrismaClient();
+    await Promise.all([db.$connect(), peer.$connect()]);
+  });
+  afterAll(async () => { await Promise.all([db?.$disconnect(), peer?.$disconnect()]); });
+
+  async function fixture(status: "COMPUTED" | "APPROVED", withEmployee = false) {
+    const key = randomUUID();
+    const period = await db.payrollPeriod.create({ data: {
+      label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30"),
+    } });
+    const run = await db.payrollRun.create({ data: {
+      periodId: period.id, idempotencyKey: key, status, log: [], net: "1000.00",
+    } });
+    if (!withEmployee) return { run, lineId: "", loanId: "", attendanceId: "" };
+    const agency = await db.agency.create({ data: { code: key, name: "Fixture" } });
+    const office = await db.office.create({ data: { agencyId: agency.id, code: key, name: "Fixture" } });
+    const department = await db.department.create({ data: { officeId: office.id, code: key, name: "Fixture" } });
+    const position = await db.position.create({ data: { departmentId: department.id, code: key, title: "Fixture", salaryGrade: 1 } });
+    const schedule = await db.salarySchedule.create({ data: { name: key, effectiveFrom: day("2026-01-01") } });
+    const shift = await db.shift.create({ data: { name: key, startMin: 480, endMin: 1020 } });
+    const employee = await db.employee.create({ data: {
+      employeeNo: key, firstName: "Synthetic", lastName: "Employee", email: key + "@example.test",
+      departmentId: department.id, positionId: position.id, scheduleId: schedule.id, shiftId: shift.id,
+      salaryGrade: 1, salaryStep: 1, hiredAt: day("2026-01-01"), gender: "X",
+    } });
+    const line = await db.employeePayroll.create({ data: {
+      runId: run.id, employeeId: employee.id, snapshot: { name: "Synthetic Employee" },
+      basic: "1200", gross: "1200", gsis: "0", philhealth: "0", pagibig: "0", wtax: "0",
+      loan: "200", totalDeduct: "200", net: "1000", rulesUsed: {},
+    } });
+    const loanType = await db.loanType.create({ data: { code: key, name: "Fixture", maxAmount: "1000", maxTermMonths: 12 } });
+    const loan = await db.employeeLoan.create({ data: {
+      refNo: key, employeeId: employee.id, loanTypeId: loanType.id, appliedAmount: "1000",
+      termMonths: 5, installment: "200", balance: "1000", status: "ACTIVE",
+    } });
+    const attendance = await db.attendanceDay.create({ data: {
+      employeeId: employee.id, date: day("2026-11-01"), status: "ON_TIME",
+    } });
+    return { run, lineId: line.id, loanId: loan.id, attendanceId: attendance.id };
+  }
+  const auditCount = (id: string, action: string) => db.auditLog.count({ where: { entityId: id, action } });
+  it("commits verify and approve with one audit each, rejects repeats", async () => {
+    const { run } = await fixture("COMPUTED");
+    await service(db).verify(run.id, actor);
+    await expect(service(peer).verify(run.id, actor)).rejects.toThrow();
+    await service(peer).approve(run.id, actor);
+    expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("APPROVED");
+    expect(await auditCount(run.id, "payroll.verify")).toBe(1);
+    expect(await auditCount(run.id, "payroll.approve")).toBe(1);
+  });
+  it("allows exactly one competing verification on independent connections", async () => {
+    const { run } = await fixture("COMPUTED");
+    const results = await Promise.allSettled([service(db).verify(run.id, actor), service(peer).verify(run.id, actor)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(await auditCount(run.id, "payroll.verify")).toBe(1);
+  });
+  it("rolls back all release effects if the real audit insert is rejected", async () => {
+    const { run, lineId, loanId, attendanceId } = await fixture("APPROVED", true);
+    // Synthetic database constraint, scoped to this one generated run. No production connection.
+    const constraint = "ci_reject_audit_" + run.id.replaceAll("-", "");
+    await db.$executeRawUnsafe('ALTER TABLE "AuditLog" ADD CONSTRAINT "' + constraint + '" CHECK ("entityId" <> \'' + run.id + '\')');
+    try {
+      await expect(service(db).release(run.id, actor)).rejects.toThrow();
+      expect((await peer.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("APPROVED");
+      expect(await peer.payslip.count({ where: { employeePayrollId: lineId } })).toBe(0);
+      expect(await peer.loanLedgerEntry.count({ where: { loanId, refId: run.id } })).toBe(0);
+      expect((await peer.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(false);
+      expect(await auditCount(run.id, "payroll.release")).toBe(0);
+    } finally {
+      await db.$executeRawUnsafe('ALTER TABLE "AuditLog" DROP CONSTRAINT "' + constraint + '"');
+    }
+  });
+  it("commits one competing release with one payslip, ledger posting and audit", async () => {
+    const { run, lineId, loanId, attendanceId } = await fixture("APPROVED", true);
+    const results = await Promise.allSettled([service(db).release(run.id, actor), service(peer).release(run.id, actor)]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect((await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("RELEASED");
+    expect(await db.payslip.count({ where: { employeePayrollId: lineId } })).toBe(1);
+    const entries = await db.loanLedgerEntry.findMany({ where: { loanId, refId: run.id } });
+    expect(entries).toHaveLength(1);
+    expect(entries[0].actorId).toBe(actor.sub);
+    expect(entries[0].amount.toString()).toBe("200");
+    expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(true);
+    expect(await auditCount(run.id, "payroll.release")).toBe(1);
+  });
+});
