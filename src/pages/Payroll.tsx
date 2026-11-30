@@ -1,7 +1,7 @@
 import { BadgeCheck, Banknote, CalendarDays, CheckCircle2, Download, FileText, Landmark, Lock, PlayCircle, Printer, TrendingUp, Wallet, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import api from "../lib/api";
+import api, { fetchPayrollReconciliation } from "../lib/api";
 import { config } from "../lib/config";
 import { downloadText, fmtDateMed, fmtDateTime, num, php } from "../lib/core";
 import type { EmployeePayroll, PayrollRunStatus } from "../lib/contracts";
@@ -101,6 +101,7 @@ export function PayrollRunPage() {
   const r = useApi(() => api.getRun(id!), [id]);
   const [acting, setActing] = useState("");
   const run = r.data?.run;
+  const diagnostic = useApi(() => fetchPayrollReconciliation(id!), [id, run?.status], { enabled: !config.isPreview && !!id && !!run });
 
   useEffect(() => {
     if (run && ["QUEUED", "COMPUTING"].includes(run.status)) {
@@ -137,6 +138,7 @@ export function PayrollRunPage() {
         actions={<Button variant="outline" onClick={() => nav("/payroll")}>All runs</Button>}
       />
 
+      {!config.isPreview && <Card className="mb-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><SectionLabel>Payroll reconciliation</SectionLabel><p className="text-sm text-ink-500">{diagnostic.error ? diagnostic.error : diagnostic.loading ? "Checking snapshot and release totals…" : !diagnostic.data?.evaluated ? "Not yet eligible for evaluation." : diagnostic.data.balanced ? "Aggregate reconciliation checks passed." : "Discrepancies require review."}</p></div><Button variant="outline" onClick={diagnostic.reload}>Refresh checks</Button></div>{diagnostic.data?.discrepancies.length ? <div className="mt-3 flex flex-wrap gap-2">{diagnostic.data.discrepancies.map(code=><Tag key={code} tone="red">{code}</Tag>)}</div> : null}<p className="mt-2 text-xs text-ink-400">Read-only aggregate checks, not authorization to disburse.</p></Card>}
       {["QUEUED", "COMPUTING"].includes(run.status) && (
         <Card className="anim-fade-up mb-4 border-royal-300/70">
           <div className="flex items-center justify-between">
