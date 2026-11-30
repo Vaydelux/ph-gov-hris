@@ -128,8 +128,16 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const detail = await request<{rows: {id: string}[]}>("/payroll/" + runId, access);
     expect(detail.status).toBe(200);
     expect(detail.data.rows.map((r: { id: string }) => r.id).sort()).toEqual([ownerLine, otherLine].sort());
+    const clean = await request<{balanced: boolean; discrepancies: string[]}>("/payroll/" + runId + "/reconciliation", access);
+    expect(clean.status).toBe(200); expect(clean.data.balanced).toBe(true);
+    await db.employeePayroll.update({ where: { id: ownerLine }, data: { net: "999" } });
+    const mismatch = await request<{balanced: boolean; discrepancies: string[]}>("/payroll/" + runId + "/reconciliation", access);
+    expect(mismatch.data.balanced).toBe(false); expect(mismatch.data.discrepancies).toContain("RUN_TOTALS");
+    expect(mismatch.data.discrepancies).toContain("NET_IDENTITY");
+    await db.employeePayroll.update({ where: { id: ownerLine }, data: { net: "1000" } });
     await db.rolePermission.delete({ where: { id: grantId } });
     expect((await request("/payroll", access)).status).toBe(403);
+    expect((await request("/payroll/" + runId + "/reconciliation", access)).status).toBe(403);
     expect((await request<{permissions: string[]}>("/auth/me", access)).data.permissions).not.toContain("payroll.read");
   });
   it("restricts report metadata and signing to the owner with the current data grant", async () => {
