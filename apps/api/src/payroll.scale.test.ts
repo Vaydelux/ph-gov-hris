@@ -76,7 +76,7 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     expect(await prisma.employeePayroll.findMany({ where: { runId: run.id }, select: { id: true }, orderBy: { id: "asc" } })).toEqual(ids);
     expect(await prisma.payrollAttendanceSnapshot.count({ where: { payroll: { runId: run.id }, present: 19, absent: 1, lateDays: 1, otMin: 60 } })).toBe(size);
     const { PayrollService } = await import("./payroll");
-    const service = Object.create(PayrollService.prototype) as PayrollService;
+    const service = Object.create(PayrollService.prototype) as InstanceType<typeof PayrollService>;
     Object.defineProperty(service, "prisma", { value: prisma });
     const actor = { sub: actorId, email: "synthetic@example.test", fullName: "Synthetic Officer", roleCodes: [], permissions: new Set(["payroll.verify", "payroll.approve", "payroll.release"]) };
     await service.verify(run.id, actor);
