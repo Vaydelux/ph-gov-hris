@@ -116,3 +116,51 @@ jobs:
           pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
       - name: Exercise actual service with PostgreSQL
         run: pnpm --filter @gov-hris/api exec vitest run src/payroll.postgres.test.ts
+
+  scale:
+    name: Synthetic payroll scale (${{ matrix.employees }} employees)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        employees: [100, 500, 1000]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_SCALE_SIZE: "${{ matrix.employees }}"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @gov-hris/api db:generate
+      - name: Initialize isolated synthetic database
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Measure real computation and check snapshot invariants
+        run: pnpm --filter @gov-hris/api exec vitest run src/payroll.scale.test.ts
