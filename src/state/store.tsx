@@ -7,6 +7,7 @@ import type { Permission, UserProfile } from "../lib/contracts";
 export interface Toast { id: number; title: string; body?: string; kind: "success" | "error" | "info"; }
 interface AppState {
   user: UserProfile | null;
+  sessionLoading: boolean;
   setUser: (u: UserProfile | null) => void;
   toasts: Toast[];
   toast: (title: string, kind?: Toast["kind"], body?: string) => void;
@@ -18,6 +19,7 @@ let toastSeq = 1;
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [sessionLoading, setSessionLoading] = useState(true);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [version, setVersion] = useState(0);
 
@@ -29,10 +31,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [dismissToast]);
 
   useEffect(() => {
-    api.me().then((u) => setUser(u)).catch(() => setUser(null));
+    let active = true;
+    api.me().then((u) => { if (active) setUser(u); }).catch(() => { if (active) setUser(null); }).finally(() => { if (active) setSessionLoading(false); });
     const onUnauthorized = () => setUser(null);
     window.addEventListener("govhris:unauthorized", onUnauthorized);
-    return () => window.removeEventListener("govhris:unauthorized", onUnauthorized);
+    return () => { active = false; window.removeEventListener("govhris:unauthorized", onUnauthorized); };
   }, []);
 
   /* re-render consumers when the data store changes (preview adapter bus) */
@@ -46,7 +49,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => { live = false; unsubscribe?.(); };
   }, []);
 
-  const value = useMemo(() => ({ user, setUser, toasts, toast, dismissToast, version }), [user, toasts, toast, dismissToast, version]);
+  const value = useMemo(() => ({ user, sessionLoading, setUser, toasts, toast, dismissToast, version }), [user, sessionLoading, toasts, toast, dismissToast, version]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 export function useApp() {
@@ -73,7 +76,7 @@ export function useApi<T>(fn: () => Promise<T>, deps: unknown[], opts?: { enable
     setLoading(true); setError(null);
     fnRef.current()
       .then((d) => { if (on) { setData(d); setLoading(false); } })
-      .catch((e) => { if (on) { setError(e instanceof Error ? e.message : "Request failed"); setLoading(false); } });
+      .catch((e) => { if (on) { setData(null); setError(e instanceof Error ? e.message : "Request failed"); setLoading(false); } });
     return () => { on = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
