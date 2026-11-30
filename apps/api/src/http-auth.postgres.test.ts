@@ -377,7 +377,11 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
       expect(rows).toHaveLength(4);
       const workerRequire=createRequire(resolve(process.cwd(),"../worker/package.json"));
-      const ExcelJS=workerRequire("exceljs") as {Workbook:new()=>{xlsx:{load:(bytes:Buffer)=>Promise<unknown>};getWorksheet:(name:string)=>{rowCount:number;getRow:(n:number)=>{getCell:(n:number)=>{value:unknown}}}};
+      type FixtureCell={value:unknown};
+      type FixtureRow={getCell:(n:number)=>FixtureCell};
+      type FixtureSheet={rowCount:number;getRow:(n:number)=>FixtureRow};
+      type FixtureBook={xlsx:{load:(bytes:Buffer)=>Promise<unknown>};getWorksheet:(name:string)=>FixtureSheet};
+      const ExcelJS=workerRequire("exceljs") as {Workbook:new()=>FixtureBook};
       const fixtureEmployees=await db.employee.findMany({select:{employeeNo:true,firstName:true,lastName:true}});
       for(const row of rows){
         expect(row.file).toBeTruthy();
