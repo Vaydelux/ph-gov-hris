@@ -191,7 +191,7 @@ export class PayrollService {
 
 @Controller("payroll")
 export class PayrollController {
-  constructor(private readonly svc: PayrollService, private readonly prisma: PrismaService) {}
+  constructor(@Inject(PayrollService) private readonly svc: PayrollService, @Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   @Get()
   @RequirePermissions("payroll.read")
@@ -212,6 +212,27 @@ export class PayrollController {
   @Post("generate")
   @RequirePermissions("payroll.generate")
   generate(@Body("periodId") periodId: string, @CurrentUser() user: AuthUser) { return this.svc.generate(periodId, user).then(runView); }
+
+  /** Self-service: the employee is resolved from the current database identity, never a query parameter. */
+  @Get("payslips/mine")
+  async mine(@CurrentUser() user: AuthUser) {
+    const profile = await this.prisma.userProfile.findUnique({ where: { id: user.sub },
+      select: { active: true, employee: { select: { id: true, userId: true } }, employeeUser: { select: { id: true, linkedProfile: { select: { id: true } } } } } });
+    if (!profile?.active) return [];
+    const direct = profile.employee;
+    const reverse = profile.employeeUser;
+    if ((direct?.userId && direct.userId !== user.sub) || (reverse?.linkedProfile && reverse.linkedProfile.id !== user.sub) || (direct && reverse && direct.id !== reverse.id))
+      throw new ConflictException({ code: "IDENTITY_LINK_REVIEW", message: "Employee identity requires administrator review." });
+    const employeeId = direct?.id ?? reverse?.id;
+    if (!employeeId) return [];
+    const rows = await this.prisma.payslip.findMany({
+      where: { payroll: { employeeId, run: { status: "RELEASED" } } },
+      orderBy: [{ releasedAt: "desc" }, { id: "asc" }],
+      include: { payroll: { include: { earnings: true, deductions: true, attendance: true, run: { include: { period: true } } } } },
+    });
+    return rows.map(row => ({ id: row.id, number: row.number, employeePayrollId: row.employeePayrollId, employeeId,
+      runId: row.payroll.runId, releasedAt: row.releasedAt.toISOString(), periodLabel: row.payroll.run.period.label, ep: lineView(row.payroll) }));
+  }
 
   @Get(":id")
   @RequirePermissions("payroll.read")
