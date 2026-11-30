@@ -273,7 +273,7 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       expect((await request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture review"})).status).toBe(409);
       await db.employeeScheduleAssignment.create({data:{employeeId,shiftId:emp.shiftId,from:day("2026-10-01"),to:day("2026-10-31")}});
       const constraint="ci_reject_correction_"+created.data.id.replaceAll("-","");
-      await db.$executeRawUnsafe('ALTER TABLE "AuditLog" ADD CONSTRAINT "'+constraint+'" CHECK ("entityId" <> \''+created.data.id+'\')');
+      await db.$executeRawUnsafe('ALTER TABLE "AuditLog" ADD CONSTRAINT "'+constraint+'" CHECK ("entityId" <> \''+created.data.id+'\') NOT VALID');
       try{
         expect((await request("/workforce/review/corrections/"+created.data.id,admin,"POST",{action:"APPROVE",note:"Fixture audit failure"})).status).toBe(500);
         expect((await db.attendanceDay.findUniqueOrThrow({where:{id:dayRow.id}})).clockOut).toBeNull();
