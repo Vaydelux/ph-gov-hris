@@ -12,6 +12,7 @@ import { DashboardPage } from "./pages/Dashboard";
 import { EmployeeProfilePage, EmployeesPage } from "./pages/Employees";
 import { DirectoryPage, DirectoryEmployeePage } from "./pages/Directory";
 import { WorkforceDashboard, WorkforcePage } from "./pages/Workforce";
+import { OperationsPage } from "./pages/Operations";
 import { LeavePage } from "./pages/Leave";
 import { AllowancesPage, DeductionsPage, LoansPage } from "./pages/Money";
 import { MyPayslipsPage, PayrollPage, PayrollRunPage } from "./pages/Payroll";
@@ -169,8 +170,8 @@ export default function App() {
               <Route path="/reports" element={<RequirePerm perm="reports.view"><ReportsPage /></RequirePerm>} />
               <Route path="/notifications" element={<NotificationsPage />} />
               <Route path="/audit" element={<RequirePerm perm="audit.view"><AuditPage /></RequirePerm>} />
-              <Route path="/settings" element={<RequirePerm perm="settings.manage"><SettingsPage /></RequirePerm>} />
-              <Route path="/settings/:section" element={<RequirePerm perm="settings.manage"><SettingsPage /></RequirePerm>} />
+              <Route path="/settings" element={<RequirePerm perm="settings.manage">{config.isPreview ? <SettingsPage /> : <OperationsPage />}</RequirePerm>} />
+              <Route path="/settings/:section" element={<RequirePerm perm="settings.manage">{config.isPreview ? <SettingsPage /> : <OperationsPage />}</RequirePerm>} />
               <Route path="/403" element={<ForbiddenPage />} />
               <Route path="*" element={<NotFoundPage />} />
             </Route>
