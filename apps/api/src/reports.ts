@@ -42,7 +42,7 @@ export class ReportsController {
     const file = await this.prisma.generatedFile.findUnique({ where: { id: fileId } });
     if (!file) throw new NotFoundException({ code: "NOT_FOUND", message: "File not found." });
     const run = await this.prisma.reportRun.findFirst({ where: { fileId } });
-    if (!run || (run.requestedBy !== user.sub && !user.permissions.has("*")))
+    if (!run || run.status !== "DONE" || (run.requestedBy !== user.sub && !user.permissions.has("*")))
       throw new ForbiddenException({ code: "FORBIDDEN", message: "Not your report." });
     const { data, error } = await storage.storage.from("hris-private").createSignedUrl(file.storagePath, 300);
     if (error || !data) throw new NotFoundException({ code: "FILE_UNAVAILABLE", message: "Signed URL failed." });
