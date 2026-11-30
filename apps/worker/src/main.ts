@@ -7,9 +7,11 @@
  *   - every financially-impacting operation is idempotent:
  *       payroll.computeRun: atomic queued-run claim and snapshot commit
  *       loan postings:      unique [loanId, refType, refId] ledger rows
- *       report files:       jobId = report:<uuid> prevents duplicate renders
+ *       report files:       deterministic delivery ID + one committed metadata record
  */
 import { PrismaClient } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import { canGenerateReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
 import { createClient } from "@supabase/supabase-js";
 import { Queue, QueueEvents, Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
@@ -63,25 +65,37 @@ payrollWorker.on("failed", (job, err) => { if (job && job.attemptsMade >= (job.o
 const reportsWorker = new Worker(
   "reports",
   async (job) => {
+    if (job.name !== "report.generate") return;
     const { reportId } = job.data as { reportId: string };
     const run = await prisma.reportRun.findUnique({ where: { id: reportId } });
-    if (!run) return;
-    await prisma.reportRun.update({ where: { id: reportId }, data: { status: "PROCESSING", progress: 30 } });
+    if (!run || !["QUEUED", "PROCESSING"].includes(run.status)) return;
+    const parsed = reportRequest.safeParse({ type: run.type, params: run.params, paramsLabel: run.paramsLabel });
+    const profile = await prisma.userProfile.findUnique({ where: { id: run.requestedBy }, include: { roles: { include: { role: { include: { rolePerms: { include: { permission: true } } } } } } } });
+    if (!parsed.success || !canGenerateReport(profilePermissions(profile), run.type)) throw new Error("Report authorization or parameters no longer valid");
+    const claimed = await prisma.reportRun.updateMany({ where: { id: reportId, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "PROCESSING", progress: 30 } });
+    if (claimed.count !== 1) return;
 
     let fileName: string; let mime: string; let buffer: Buffer;
     if (run.type === "PAYSLIP") {
       // PDF via Puppeteer (server-side only — never in the browser)
       const { default: puppeteer } = await import("puppeteer");
-      const line = await prisma.employeePayroll.findFirst({ where: { id: String((run.params as { employeePayrollId?: string }).employeePayrollId ?? "") } });
+      if (parsed.data.type !== "PAYSLIP") throw new Error("Invalid payslip request");
+      const line = await prisma.employeePayroll.findFirst({ where: { id: parsed.data.params.employeePayrollId, run: { status: "RELEASED" }, payslip: { isNot: null } } });
+      if (!line) throw new Error("Released payslip no longer available");
+      const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       const html = `<html><body style="font-family:Inter,Arial;padding:32px">
         <h2>Government HRIS — Payslip</h2>
-        <p>${line ? JSON.stringify(line.snapshot) : "—"}</p>
-        <p>Net: ${line ? line.net.toString() : "—"}</p></body></html>`;
+        <p>${escapeHtml(JSON.stringify(line.snapshot))}</p>
+        <p>Net: ${escapeHtml(line.net.toString())}</p></body></html>`;
       const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
-      const page = await browser.newPage();
-      await page.setContent(html, { waitUntil: "networkidle0" });
-      buffer = Buffer.from(await page.pdf({ format: "A4", printBackground: true }));
-      await browser.close();
+      try {
+        const page = await browser.newPage();
+        await page.setJavaScriptEnabled(false);
+        await page.setRequestInterception(true);
+        page.on("request", request => { void request.abort().catch(() => undefined); });
+        await page.setContent(html, { waitUntil: "domcontentloaded" });
+        buffer = Buffer.from(await page.pdf({ format: "A4", printBackground: true }));
+      } finally { await browser.close(); }
       fileName = `payslip_${reportId}.pdf`; mime = "application/pdf";
     } else {
       // Excel via ExcelJS
@@ -98,14 +112,23 @@ const reportsWorker = new Worker(
       fileName = `${run.type.toLowerCase()}_${reportId}.xlsx`; mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     }
 
-    const path = `reports/${new Date().toISOString().slice(0, 7)}/${fileName}`;
-    const { error } = await storage.storage.from("hris-private").upload(path, buffer, { contentType: mime, upsert: true });
+    // Each attempt gets a distinct object; a losing retry must never overwrite a committed report.
+    const path = `reports/${reportId}/${randomUUID()}/${fileName}`;
+    const { error } = await storage.storage.from("hris-private").upload(path, buffer, { contentType: mime, upsert: false });
     if (error) throw new Error(`storage upload failed: ${error.message}`);
 
-    const file = await prisma.generatedFile.create({ data: { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength } });
-    await prisma.reportRun.update({ where: { id: reportId }, data: { status: "DONE", progress: 100, fileId: file.id, completedAt: new Date() } });
-    if (run.requestedBy) {
-      await prisma.notification.create({ data: { userId: run.requestedBy, type: "REPORT", title: "Report ready", body: `${run.type} has been generated and stored privately.`, link: "/reports" } });
+    const committed = await prisma.$transaction(async tx => {
+      const changed = await tx.reportRun.updateMany({ where: { id: reportId, status: "PROCESSING" }, data: { status: "DONE", progress: 100, completedAt: new Date() } });
+      if (changed.count !== 1) return false;
+      const file = await tx.generatedFile.create({ data: { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength } });
+      await tx.reportRun.update({ where: { id: reportId }, data: { fileId: file.id } });
+      await tx.notification.create({ data: { userId: run.requestedBy, type: "REPORT", title: "Report ready", body: `${run.type} has been generated and stored privately.`, link: "/reports" } });
+      return true;
+    });
+    if (!committed) {
+      // A competing attempt committed its own object. Remove only this attempt's object.
+      await storage.storage.from("hris-private").remove([path]).catch(() => undefined);
+      return;
     }
     log("report.done", { reportId, path });
   },
@@ -114,7 +137,7 @@ const reportsWorker = new Worker(
 reportsWorker.on("failed", (job, err) => {
   if (job && job.attemptsMade >= (job.opts.attempts ?? 3)) {
     reportFailure("reports", job, err);
-    void prisma.reportRun.updateMany({ where: { id: String((job.data as { reportId?: string }).reportId) }, data: { status: "FAILED" } });
+    void prisma.reportRun.updateMany({ where: { id: String((job.data as { reportId?: string }).reportId), status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "FAILED" } });
   }
 });
 
