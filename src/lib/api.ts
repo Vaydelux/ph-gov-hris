@@ -232,3 +232,5 @@ export type CorrectionReviewRow={id:string;employeeName:string;date:string;kind:
 export function fetchCorrections(page:number){return http<{rows:CorrectionReviewRow[];total:number;page:number;pageSize:number}>("GET","/workforce/review/corrections"+qs({page}));}
 export function reviewWorkforce(kind:"corrections"|"leave",id:string,action:"APPROVE"|"REJECT",note:string){return http<{id:string;status:string}>("POST","/workforce/review/"+kind+"/"+encodeURIComponent(id),{action,note});}
 export function fetchLoanDiagnosis(id:string){return http<{balanced:boolean;evaluable:boolean;expectedCents:number|null;recordedCents:number;issues:string[];entryCount:number}>("GET","/workforce/review/loans/"+encodeURIComponent(id));}
+
+export function fetchQueueIntents(){return http<{asOf:string;source:"DATABASE_INTENTS";queuedAgeThresholdMinutes:number;payroll:Record<string,number>;reports:Record<string,number>;olderQueued:{payroll:number;reports:number}}>("GET","/operations/queue-intents");}
