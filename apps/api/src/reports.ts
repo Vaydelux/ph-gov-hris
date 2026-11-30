@@ -7,12 +7,13 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, NotFoundException, Param, Post, ServiceUnavailableException } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
+import { withDeliveryDeadline } from "./queue-delivery";
 import { createClient } from "@supabase/supabase-js";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, writeAudit } from "./platform";
 import { canGenerateReport, reportRequest } from "../../../packages/report-processing/src/policy";
 
-const queue = new Queue("reports", { connection: new IORedis(env.REDIS_URL, { maxRetriesPerRequest: null }) });
+const queue = new Queue("reports", { connection: new IORedis(env.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 5000 }) });
 const storage = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
 
 @Controller("reports")
@@ -21,7 +22,7 @@ export class ReportsController {
 
   private async enqueue(id: string) {
     try {
-      await queue.add("report.generate", { reportId: id }, { jobId: `report-${id}`, attempts: 3, backoff: { type: "exponential", delay: 4_000 } });
+      await withDeliveryDeadline(() => queue.add("report.generate", { reportId: id }, { jobId: `report-${id}`, attempts: 3, backoff: { type: "exponential", delay: 4_000 } }));
     } catch {
       throw new ServiceUnavailableException({ code: "QUEUE_UNAVAILABLE", message: "Report saved; retry delivery using its ID.", reportId: id });
     }
