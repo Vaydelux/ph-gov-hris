@@ -2,6 +2,11 @@ import "reflect-metadata";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFile } from "node:fs/promises";
+import { resolve, extname, sep } from "node:path";
+const exec = promisify(execFile);
 import type { INestApplication } from "@nestjs/common";
 import type { PrismaClient } from "@prisma/client";
 import { exportJWK, generateKeyPair, SignJWT, type KeyLike } from "jose";
@@ -14,7 +19,7 @@ let db: PrismaClient;
 let base = "", issuer = "";
 let key: KeyLike;
 let owner = "", other = "", officer = "", runId = "", ownerLine = "", otherLine = "", roleId = "", grantId = "";
-let ownerSlip = "", otherSlip = "";
+let ownerSlip = "", otherSlip = "", ownerNumber = "", otherNumber = "";
 let storageCalls = 0;
 
 async function token(sub: string, options: { iss?: string; aud?: string; exp?: number; omitExpiry?: boolean } = {}) {
@@ -38,8 +43,24 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const pair = await generateKeyPair("RS256");
     key = pair.privateKey;
     const publicJwk = { ...await exportJWK(pair.publicKey), kid: "fixture", alg: "RS256", use: "sig" };
-    jwks = createServer((req, res) => {
+    jwks = createServer(async (req, res) => {
       res.setHeader("content-type", "application/json");
+      if (req.headers.origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)) res.setHeader("access-control-allow-origin", req.headers.origin);
+      res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+      res.setHeader("access-control-allow-headers", "authorization, apikey, content-type, x-client-info, x-supabase-api-version");
+      if (req.method === "OPTIONS") { res.statusCode = 204; res.end(); return; }
+      if (req.method === "POST" && req.url?.startsWith("/auth/v1/token?grant_type=password")) {
+        try {
+          let raw = ""; for await (const part of req) raw += part;
+          const body = JSON.parse(raw);
+          const sub = body.email === "owner@example.test" ? owner : body.email === "other@example.test" ? other : "";
+          if (!sub || body.password !== "synthetic-ci-only") { res.statusCode = 400; res.end(JSON.stringify({message:"Invalid fixture credentials"})); return; }
+          res.end(JSON.stringify({ access_token: await token(sub), token_type: "bearer", expires_in: 600, expires_at: Math.floor(Date.now()/1000)+600,
+            refresh_token: "synthetic-refresh-" + sub, user: { id: sub, aud: "authenticated", role: "authenticated", email: body.email, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), identities: [] } }));
+        } catch { res.statusCode = 400; res.end("{}"); }
+        return;
+      }
+      if (req.method === "POST" && req.url?.startsWith("/auth/v1/logout")) { res.statusCode = 204; res.end(); return; }
       if (req.url === "/auth/v1/.well-known/jwks.json") { res.end(JSON.stringify({ keys: [publicJwk] })); return; }
       if (req.method === "POST" && req.url?.startsWith("/storage/v1/object/sign/hris-private/")) {
         storageCalls++;
@@ -61,6 +82,7 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     const { PrismaService } = await import("./platform");
     api = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
     api.setGlobalPrefix("api/v1");
+    api.enableCors({ origin: /^http:\/\/127\.0\.0\.1:\d+$/ });
     await api.listen(0, "127.0.0.1");
     base = await api.getUrl() + "/api/v1";
     db = api.get(PrismaService);
@@ -87,7 +109,7 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       const profile = await db.userProfile.create({ data: { id: randomUUID(), email: label + "@example.test", fullName: label, employeeId: employee.id, roles: { create: { roleId: employeeRole.id } } } });
       const line = await db.employeePayroll.create({ data: { employeeId: employee.id, runId, snapshot: { name: "Synthetic " + label, position: "Fixture", department: "Fixture", grade: 1, step: 1, schedule: "Fixture", employeeNo: employee.employeeNo }, basic: "1000", gross: "1000", gsis: "0", philhealth: "0", pagibig: "0", wtax: "0", totalDeduct: "0", net: "1000", rulesUsed: {}, attendance: { create: { present: 20, lateDays: 0, absent: 0, otMin: 0, lateMin: 0, utMin: 0 } } } });
       const slip = await db.payslip.create({ data: { number: tag + label, employeePayrollId: line.id } });
-      if (label === "owner") { owner = profile.id; ownerLine = line.id; ownerSlip = slip.id; } else { other = profile.id; otherLine = line.id; otherSlip = slip.id; }
+      if (label === "owner") { owner = profile.id; ownerLine = line.id; ownerSlip = slip.id; ownerNumber = slip.number; } else { other = profile.id; otherLine = line.id; otherSlip = slip.id; otherNumber = slip.number; }
     }
     officer = randomUUID();
     await db.userProfile.create({ data: { id: officer, email: "officer@example.test", fullName: "Officer", roles: { create: { roleId } } } });
@@ -155,4 +177,33 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     await db.userProfile.update({ where: { id: officer }, data: { active: false } });
     expect((await request("/reports", access)).status).toBe(403);
   });
+  it.skipIf(process.env.HRIS_BROWSER_TEST !== "1")("runs the built production UI through synthetic sign-in, own payslips, reload and logout in Chromium", async () => {
+    const root = resolve(process.cwd(), "../..");
+    await exec("pnpm", ["-w", "build"], { cwd: root, timeout: 90_000, maxBuffer: 5_000_000,
+      env: { ...process.env, VITE_APP_MODE: "production", VITE_API_URL: base, VITE_SUPABASE_URL: issuer.replace(/\/auth\/v1$/, ""), VITE_SUPABASE_ANON_KEY: "sb_publishable_synthetic_fixture" } });
+    const dist = resolve(root, "dist");
+    const types: Record<string, string> = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
+    const frontend = createServer(async (req, res) => {
+      try {
+        const path = resolve(dist, "." + new URL(req.url ?? "/", "http://127.0.0.1").pathname);
+        const file = path === dist ? resolve(dist, "index.html") : path;
+        if (!file.startsWith(dist + sep)) { res.statusCode = 403; res.end(); return; }
+        const data = await readFile(file);
+        res.setHeader("content-type", types[extname(file)] ?? "application/octet-stream");
+        res.end(data);
+      } catch { res.statusCode = 404; res.end(); }
+    });
+    await new Promise<void>(resolve => frontend.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = frontend.address();
+      if (!address || typeof address === "string") throw Error("No fixture browser address");
+      const result = await exec("pnpm", ["--filter", "@gov-hris/worker", "exec", "node", "../../scripts/hris-browser-smoke.cjs"], { cwd: root, timeout: 100_000, maxBuffer: 2_000_000,
+        env: { ...process.env, HRIS_BROWSER_ORIGIN: "http://127.0.0.1:" + address.port + "/", HRIS_BROWSER_OWNER_SLIP: ownerNumber, HRIS_BROWSER_OTHER_SLIP: otherNumber } });
+      expect(result.stdout).toContain("Chromium production-mode session and owned payslip smoke passed");
+      console.log(result.stdout.trim());
+    } finally {
+      frontend.closeAllConnections();
+      await new Promise<void>(resolve => frontend.close(() => resolve()));
+    }
+  }, 220_000);
 });
