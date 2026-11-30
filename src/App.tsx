@@ -11,6 +11,7 @@ import { AttendancePage, AdjustmentsPage, DTRPage } from "./pages/Attendance";
 import { DashboardPage } from "./pages/Dashboard";
 import { EmployeeProfilePage, EmployeesPage } from "./pages/Employees";
 import { DirectoryPage, DirectoryEmployeePage } from "./pages/Directory";
+import { WorkforceDashboard, WorkforcePage } from "./pages/Workforce";
 import { LeavePage } from "./pages/Leave";
 import { AllowancesPage, DeductionsPage, LoansPage } from "./pages/Money";
 import { MyPayslipsPage, PayrollPage, PayrollRunPage } from "./pages/Payroll";
@@ -151,19 +152,19 @@ export default function App() {
             <Route path="/forgot-password" element={<ForgotPasswordPage />} />
             {/* internal HRIS */}
             <Route element={<RequireAuth><AppShell /></RequireAuth>}>
-              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/dashboard" element={config.isPreview ? <DashboardPage /> : <WorkforceDashboard />} />
               <Route path="/employees" element={<RequirePerm perm="employees.read">{config.isPreview ? <EmployeesPage /> : <DirectoryPage />}</RequirePerm>} />
               <Route path="/employees/:id" element={<RequirePerm perm="employees.read">{config.isPreview ? <EmployeeProfilePage /> : <DirectoryEmployeePage />}</RequirePerm>} />
-              <Route path="/attendance" element={<RequirePerm perm="attendance.read"><AttendancePage /></RequirePerm>} />
+              <Route path="/attendance" element={config.isPreview ? <RequirePerm perm="attendance.read"><AttendancePage /></RequirePerm> : <WorkforcePage key="attendance" domain="attendance" />} />
               <Route path="/attendance/dtr" element={<DTRPage />} />
               <Route path="/attendance/adjustments" element={<AdjustmentsPage />} />
               <Route path="/payroll" element={<RequirePerm perm="payroll.read"><PayrollPage /></RequirePerm>} />
               <Route path="/payroll/:id" element={<RequirePerm perm="payroll.read"><PayrollRunPage /></RequirePerm>} />
               <Route path="/payslips" element={<MyPayslipsPage />} />
-              <Route path="/leave" element={<LeavePage />} />
+              <Route path="/leave" element={config.isPreview ? <LeavePage /> : <WorkforcePage key="leave" domain="leave" />} />
               <Route path="/deductions" element={<DeductionsPage />} />
               <Route path="/allowances" element={<RequirePerm perm="allowances.manage"><AllowancesPage /></RequirePerm>} />
-              <Route path="/loans" element={<LoansPage />} />
+              <Route path="/loans" element={config.isPreview ? <LoansPage /> : <WorkforcePage key="loans" domain="loans" />} />
               <Route path="/recruitment" element={<RequirePerm perm="recruitment.manage"><RecruitmentPage /></RequirePerm>} />
               <Route path="/reports" element={<RequirePerm perm="reports.view"><ReportsPage /></RequirePerm>} />
               <Route path="/notifications" element={<NotificationsPage />} />
