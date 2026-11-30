@@ -26,13 +26,14 @@ function ScrollToTop() {
   return null;
 }
 function RequireAuth({ children }: { children: ReactNode }) {
-  const { user } = useApp();
-  if (user === undefined) return null;
+  const { user, sessionLoading } = useApp();
+  if (sessionLoading) return null;
   if (!user) return <Navigate to="/login" replace />;
   return <>{children}</>;
 }
 function RequirePerm({ perm, children }: { perm: Permission; children: ReactNode }) {
-  const { user } = useApp();
+  const { user, sessionLoading } = useApp();
+  if (sessionLoading) return null;
   if (!user) return <Navigate to="/login" replace />;
   if (!canSee(user, perm)) return <ForbiddenPage perm={perm} />;
   return <>{children}</>;
