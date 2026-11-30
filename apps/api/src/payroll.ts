@@ -18,6 +18,7 @@ import { Queue } from "bullmq";
 import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
 import { decimalCents, lineView, periodView, runView } from "./payroll-view";
+import { reconcilePayroll } from "./payroll-reconciliation";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, structuredLog, writeAudit } from "./platform";
@@ -234,6 +235,10 @@ export class PayrollController {
     return rows.map(row => ({ id: row.id, number: row.number, employeePayrollId: row.employeePayrollId, employeeId,
       runId: row.payroll.runId, releasedAt: row.releasedAt.toISOString(), periodLabel: row.payroll.run.period.label, ep: lineView(row.payroll) }));
   }
+
+  @Get(":id/reconciliation")
+  @RequirePermissions("payroll.read")
+  reconciliation(@Param("id") id: string) { return reconcilePayroll(this.prisma, id); }
 
   @Get(":id")
   @RequirePermissions("payroll.read")
