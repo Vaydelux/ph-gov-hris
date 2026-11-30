@@ -61,7 +61,17 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     });
 
     let gross = 0; let deduct = 0; let net = 0;
-    await tx.employeePayroll.deleteMany({ where: { runId } }); // safe pre-verification only
+    // Existing queued snapshots may contain dependent rows from older attempts.
+    // Payslips are deliberately not deleted: their restrictive FK protects released evidence.
+    const oldLines = await tx.employeePayroll.findMany({ where: { runId }, select: { id: true } });
+    const oldIds = oldLines.map(line => line.id);
+    if (oldIds.length) {
+      const where = { employeePayrollId: { in: oldIds } };
+      await tx.payrollEarning.deleteMany({ where });
+      await tx.payrollDeduction.deleteMany({ where });
+      await tx.payrollAttendanceSnapshot.deleteMany({ where });
+      await tx.employeePayroll.deleteMany({ where: { runId } });
+    }
     for (const e of employees) {
       const grade = await tx.salaryGrade.findUnique({
         where: { scheduleId_grade: { scheduleId: e.scheduleId, grade: e.salaryGrade } }, include: { steps: true },
