@@ -171,7 +171,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(finished.employeeCount).toBe(count);
     expect(lines).toHaveLength(count);
     expect(new Set(lines.map(line => line.employeeId)).size).toBe(count);
-    expect(finished.log.filter(entry => entry === "Computed & persisted immutably")).toHaveLength(1);
+    expect(finished.log.filter(entry => entry === "Computed and persisted as snapshots")).toHaveLength(1);
     expect(await db.employeePayroll.findUnique({ where: { id: lineId } })).toBeNull();
     await computeRun(peer, run.id);
     expect(await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } })).toEqual(lines);
