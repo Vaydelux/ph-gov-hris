@@ -1,11 +1,36 @@
 import { Controller,Get,Inject } from "@nestjs/common";
 import { RequirePermissions } from "./auth";
-import { PrismaService } from "./platform";
+import { env,PrismaService } from "./platform";
+import { Queue } from "bullmq";
+import IORedis from "ioredis";
+import { withDeliveryDeadline } from "./queue-delivery";
 
 @Controller("operations")
 @RequirePermissions("settings.manage")
 export class OperationsController{
  constructor(@Inject(PrismaService)private readonly prisma:PrismaService){}
+ private probeInFlight?:Promise<unknown>;
+ private lastProbe?:{at:number;value:unknown};
+ @Get("queue-health")
+ async queueHealth(){
+  if(this.lastProbe&&Date.now()-this.lastProbe.at<5000)return this.lastProbe.value;
+  if(this.probeInFlight)return this.probeInFlight;
+  const work=async()=>{
+   const redis=new IORedis(env.REDIS_URL,{lazyConnect:true,enableOfflineQueue:false,maxRetriesPerRequest:1,connectTimeout:2000,commandTimeout:2000,retryStrategy:()=>null});
+   redis.on("error",()=>undefined);
+   const queues:Queue[]=[];
+   try{
+    await withDeliveryDeadline(()=>redis.connect(),2500);
+    await withDeliveryDeadline(()=>redis.ping(),2500);
+    for(const name of ["payroll","reports","dlq"]){const q=new Queue(name,{connection:redis,skipVersionCheck:true});q.on("error",()=>undefined);queues.push(q);}
+    const counts=await withDeliveryDeadline(()=>Promise.all(queues.map(q=>q.getJobCounts("waiting","active","delayed","failed","completed","paused"))),2500);
+    return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"ok",queues:Object.fromEntries(queues.map((q,i)=>[q.name,counts[i]]))};
+   }catch{return {asOf:new Date().toISOString(),source:"REDIS_QUEUE_COUNTS",status:"unavailable",queues:{}};}
+   finally{redis.disconnect();await withDeliveryDeadline(()=>Promise.allSettled(queues.map(q=>q.close())),1000).catch(()=>undefined);}
+  };
+  this.probeInFlight=work().then(value=>{this.lastProbe={at:Date.now(),value};return value;}).finally(()=>{this.probeInFlight=undefined;});
+  return this.probeInFlight;
+ }
  @Get("queue-intents")
  async queueIntents(){
   // Database-backed diagnostic, not Redis health or proof of queue delivery.
