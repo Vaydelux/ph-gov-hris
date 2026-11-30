@@ -15,6 +15,7 @@ on:
       - "packages/payroll-processing/**"
       - "packages/report-processing/**"
       - "scripts/link-prisma-runtime.cjs"
+      - "scripts/hris-browser-smoke.cjs"
       - "docs/PAYROLL_RELEASE_PREFLIGHT.md"
       - "prisma/schema.prisma"
       - ".github/workflows/payroll-transaction-tests.yml"
@@ -258,5 +259,70 @@ jobs:
           test "$DIRECT_URL" = "$DATABASE_URL"
           pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
       - name: Exercise signed JWTs through real HTTP routes
+        run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
+
+
+  browser:
+    name: Chromium authenticated production UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
+      HRIS_HTTP_TEST: "1"
+      HRIS_BROWSER_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Install Chromium fixture browser
+        run: pnpm --filter @gov-hris/worker exec puppeteer browsers install chrome
+      - name: Exercise built UI and signed JWTs through real HTTP routes
         run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
 
