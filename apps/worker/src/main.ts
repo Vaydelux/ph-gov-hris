@@ -5,7 +5,7 @@
  *   - max 3 automatic retries with exponential backoff (configured per queue)
  *   - persistent failures move to a dead-letter queue ("dlq") and are reported
  *   - every financially-impacting operation is idempotent:
- *       payroll.computeRun: unique run idempotencyKey + released runs skipped
+ *       payroll.computeRun: atomic queued-run claim and snapshot commit
  *       loan postings:      unique [loanId, refType, refId] ledger rows
  *       report files:       jobId = report:<uuid> prevents duplicate renders
  */
@@ -47,12 +47,11 @@ const payrollWorker = new Worker(
     if (job.name !== "payroll.generate") return;
     const { runId } = job.data as { runId: string };
     log("payroll.start", { runId, attempt: job.attemptsMade + 1 });
-    await prisma.payrollRun.update({ where: { id: runId }, data: { status: "COMPUTING", stage: "Worker picked up job" } }).catch(() => undefined);
     try {
       await computeRun(prisma, runId); // same authoritative code path as the API slice
       log("payroll.done", { runId });
     } catch (err) {
-      await prisma.payrollRun.update({ where: { id: runId }, data: { status: job.attemptsMade >= 2 ? "FAILED" : "QUEUED", error: String(err), log: { push: `worker error: ${String(err).slice(0, 300)}` } } }).catch(() => undefined);
+      await prisma.payrollRun.updateMany({ where: { id: runId, status: "QUEUED" }, data: { status: job.attemptsMade + 1 >= (job.opts.attempts ?? 3) ? "FAILED" : "QUEUED", error: "Payroll computation failed", log: { push: "Payroll computation failed; inspect restricted worker logs" } } }).catch(() => undefined);
       throw err; // BullMQ retries with exponential backoff (queue defaultJobOptions)
     }
   },
