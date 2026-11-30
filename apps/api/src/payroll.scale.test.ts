@@ -32,10 +32,25 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     }
     const employees = Array.from({ length: size }, (_, i) => ({ id: randomUUID(), employeeNo: key + "-" + i, firstName: "Synthetic", lastName: "Employee", email: key + "-" + i + "@example.test",
       departmentId: department.id, positionId: position.id, scheduleId: schedule.id, shiftId: shift.id, salaryGrade: 1, salaryStep: 1, hiredAt: day("2026-01-01"), gender: "X" }));
+    const allowance = await prisma.allowanceType.create({ data: { code: key, name: "Synthetic allowance", monthly: "500" } });
+    const loanType = await prisma.loanType.create({ data: { code: key, name: "Synthetic loan", maxAmount: "5000", maxTermMonths: 12 } });
+    const actorId = randomUUID();
     for (let i = 0; i < size; i += 100) {
       const batch = employees.slice(i, i+100);
       await prisma.employee.createMany({ data: batch });
-      await prisma.attendanceDay.createMany({ data: batch.map(e => ({ employeeId: e.id, date: day("2026-11-01"), status: "ON_TIME", totalMin: 480 })) });
+      const attendance = batch.flatMap(e => Array.from({ length: 20 }, (_, d) => ({
+        employeeId: e.id, date: new Date(Date.UTC(2026, 10, d + 1)),
+        status: d === 4 ? "LATE" as const : d === 9 ? "ABSENT" as const : "ON_TIME" as const,
+        totalMin: d === 9 ? 0 : d === 4 ? 465 : 480, lateMin: d === 4 ? 15 : 0, otMin: d === 12 ? 60 : 0,
+      })));
+      for (let j = 0; j < attendance.length; j += 500) await prisma.attendanceDay.createMany({ data: attendance.slice(j, j + 500) });
+      await prisma.employeeAllowance.createMany({ data: batch.filter((_, j) => j % 2 === 0).map(e => ({
+        employeeId: e.id, allowanceTypeId: allowance.id, monthly: "500", effectiveFrom: day("2026-01-01"), grantedBy: actorId,
+      })) });
+      await prisma.employeeLoan.createMany({ data: batch.filter((_, j) => j % 5 === 0).map(e => ({
+        employeeId: e.id, loanTypeId: loanType.id, refNo: e.employeeNo, appliedAmount: "1000", balance: "1000",
+        installment: "100", termMonths: 10, status: "ACTIVE" as const,
+      })) });
     }
     const period = await prisma.payrollPeriod.create({ data: { label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30") } });
     const run = await prisma.payrollRun.create({ data: { periodId: period.id, status: "QUEUED", idempotencyKey: "run:" + period.id, log: [] } });
@@ -59,6 +74,23 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     const ids = await prisma.employeePayroll.findMany({ where: { runId: run.id }, select: { id: true }, orderBy: { id: "asc" } });
     await computeRun(prisma, run.id);
     expect(await prisma.employeePayroll.findMany({ where: { runId: run.id }, select: { id: true }, orderBy: { id: "asc" } })).toEqual(ids);
-    console.log(JSON.stringify({ benchmark: "synthetic-payroll", employees: size, elapsedMs, computeQueries }));
+    expect(await prisma.payrollAttendanceSnapshot.count({ where: { payroll: { runId: run.id }, present: 19, absent: 1, lateDays: 1, otMin: 60 } })).toBe(size);
+    const { PayrollService } = await import("./payroll");
+    const service = Object.create(PayrollService.prototype) as PayrollService;
+    Object.defineProperty(service, "prisma", { value: prisma });
+    const actor = { sub: actorId, email: "synthetic@example.test", fullName: "Synthetic Officer", roleCodes: [], permissions: new Set(["payroll.verify", "payroll.approve", "payroll.release"]) };
+    await service.verify(run.id, actor);
+    await service.approve(run.id, actor);
+    const beforeRelease = queries;
+    const releaseStarted = performance.now();
+    await service.release(run.id, actor);
+    const releaseMs = Math.round(performance.now() - releaseStarted);
+    const releaseQueries = queries - beforeRelease;
+    expect(await prisma.payslip.count({ where: { payroll: { runId: run.id } } })).toBe(size);
+    expect(await prisma.loanLedgerEntry.count({ where: { refId: run.id, actorId } })).toBe(size / 5);
+    expect(await prisma.attendanceDay.count({ where: { finalized: true } })).toBe(size * 20);
+    expect(await prisma.auditLog.count({ where: { entityId: run.id, action: "payroll.release" } })).toBe(1);
+    expect(releaseQueries).toBeLessThan(50 + Math.ceil(size / 100) * 10);
+    console.log(JSON.stringify({ benchmark: "synthetic-payroll-lifecycle", employees: size, attendanceRows: size * 20, elapsedMs, computeQueries, releaseMs, releaseQueries }));
   }, 120_000);
 });
