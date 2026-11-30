@@ -12,10 +12,20 @@
  */
 import type { PrismaClient, Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
-import { computePayroll, resolveEffectiveRule, stepSalaryCents } from "@gov-hris/contracts";
+import { computePayroll, resolveEffectiveRule } from "@gov-hris/contracts";
 
-const cents = (d: { toString(): string }) => Math.round(Number(d) * 100);
-const phpOf = (c: number) => (c / 100).toFixed(2);
+const cents = (d: { toString(): string }) => {
+  const m=/^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(d.toString());
+  if(!m)throw new Error("Invalid monetary decimal");
+  const n=(BigInt(m[2])*100n+BigInt((m[3]??"").padEnd(2,"0")))*(m[1]?-1n:1n);
+  if(n>BigInt(Number.MAX_SAFE_INTEGER)||n<BigInt(Number.MIN_SAFE_INTEGER))throw new Error("Unsafe monetary amount");
+  return Number(n);
+};
+const phpOf = (c: number) => {
+  if(!Number.isSafeInteger(c))throw new Error("Unsafe payroll total");
+  const n=BigInt(c),a=n<0n?-n:n;
+  return (n<0n?"-":"")+(a/100n).toString()+"."+(a%100n).toString().padStart(2,"0");
+};
 
 export async function computeRun(prisma: PrismaClient, runId: string): Promise<void> {
   await prisma.$transaction(async (tx) => {
@@ -31,8 +41,10 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       where: { effectiveFrom: { lte: run.period.to } },
       include: { taxBrackets: true, scheme: true },
     });
-    const pick = (code: string) =>
-      resolveEffectiveRule(
+    const pick = (code: string) => {
+      const applicable=rules.filter(r=>r.scheme.code===code).sort((a,b)=>b.effectiveFrom.getTime()-a.effectiveFrom.getTime());
+      if(applicable.length>1&&applicable[0].effectiveFrom.getTime()===applicable[1].effectiveFrom.getTime())throw new Error("Ambiguous effective contribution rule");
+      return resolveEffectiveRule(
         rules
           .filter((r) => r.scheme.code === code)
           .map((r) => ({
@@ -44,6 +56,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
           })),
         asOf,
       );
+    };
     const gsis = pick("GSIS"); const ph = pick("PHILHEALTH"); const pi = pick("PAGIBIG"); const wtax = pick("WTAX");
     if (!gsis || !ph || !pi || !wtax) throw new Error(`No effective government rules for period ending ${asOf} — publish rule versions first.`);
     const brackets = rules.find((r) => r.id === wtax.id)!.taxBrackets.map((b) => ({
@@ -56,7 +69,8 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       include: {
         position: true, department: true, schedule: true,
         attendanceDays: { where: { date: { gte: run.period.from, lte: run.period.to } } },
-        allowances: { where: { active: true }, include: { allowanceType: true } },
+        allowances: { where: { active: true, effectiveFrom:{lte:run.period.to}, OR:[{effectiveTo:null},{effectiveTo:{gte:run.period.from}}] }, include: { allowanceType: true } },
+        compensationHistory:{where:{effectiveFrom:{lte:run.period.to},OR:[{effectiveTo:null},{effectiveTo:{gte:run.period.from}}]}},
         loans: { where: { status: "ACTIVE" }, orderBy: { id: "asc" }, take: 2 },
       },
     });
@@ -67,11 +81,10 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     const gradeKeys = [...keys.values()];
     for (let offset = 0; offset < gradeKeys.length; offset += 200) {
       const found = await tx.salaryGrade.findMany({
-        where: { OR: gradeKeys.slice(offset, offset + 200) }, include: { steps: { where: { step: 1 } } },
+        where: { OR: gradeKeys.slice(offset, offset + 200) }, include: { steps: true },
       });
       for (const grade of found) {
-        const step = grade.steps[0];
-        if (step) grades.set(grade.scheduleId + ":" + grade.grade, cents(step.rate));
+        for(const step of grade.steps)grades.set(grade.scheduleId+":"+grade.grade+":"+step.step,cents(step.rate));
       }
     }
     let gross = 0; let deduct = 0; let net = 0;
@@ -99,8 +112,21 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       await tx.employeePayroll.deleteMany({ where: { runId } });
     }
     for (const e of employees) {
-      const step1 = grades.get(e.scheduleId + ":" + e.salaryGrade);
-      if (step1 === undefined) throw new Error("Missing salary grade or step-one rate");
+      const history=e.compensationHistory;
+      if(history.length>1)throw new Error("Overlapping or mid-period compensation history requires review");
+      const h=history[0];
+      if(h&&(h.effectiveFrom>run.period.from||(h.effectiveTo&&h.effectiveTo<run.period.to)))throw new Error("Partial-period compensation requires review");
+      if(h&&(h.scheduleId!==e.scheduleId||h.salaryGrade!==e.salaryGrade||h.salaryStep!==e.salaryStep))throw new Error("Historical compensation differs from current assignment; review required");
+      if(e.schedule.effectiveFrom>run.period.from)throw new Error("Salary schedule not effective for entire period");
+      const rate=grades.get(e.scheduleId+":"+e.salaryGrade+":"+e.salaryStep);
+      if(rate===undefined||rate<=0)throw new Error("Missing or invalid exact salary step rate");
+      if(h&&cents(h.monthlyRate)!==rate)throw new Error("Compensation rate conflicts with salary schedule");
+      const allowanceTypes=new Set<string>();
+      for(const a of e.allowances){
+        if(a.effectiveFrom>run.period.from||(a.effectiveTo&&a.effectiveTo<run.period.to)||allowanceTypes.has(a.allowanceTypeId)||cents(a.monthly)<0)
+          throw new Error("Partial-period or ambiguous allowance requires review");
+        allowanceTypes.add(a.allowanceTypeId);
+      }
       const att = e.attendanceDays;
       const snap = {
         present: att.filter((a) => ["ON_TIME", "LATE", "UNDERTIME", "LATE_AND_UNDERTIME", "OFFICIAL_BUSINESS"].includes(a.status)).length,
@@ -113,7 +139,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       if (e.loans.length > 1) throw new Error("Multiple active loans require payroll reconciliation");
       if (e.loans[0] && (e.loans[0].installment.lte(0) || e.loans[0].balance.lt(e.loans[0].installment))) throw new Error("Loan balance or final installment requires reconciliation");
       const res = computePayroll({
-        monthlyBasicCents: stepSalaryCents(step1, e.salaryStep),
+        monthlyBasicCents: rate,
         allowanceLines: e.allowances.map((a) => ({ label: a.allowanceType.name, cents: cents(a.monthly) })),
         otMin: snap.otMin, lateMin: snap.lateMin, utMin: snap.utMin,
         gsisRule: gsis, philhealthRule: ph, pagibigRule: pi, taxBrackets: brackets,
@@ -131,7 +157,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
           basic: phpOf(res.basicCents), ot: phpOf(res.otCents), lateDeduct: phpOf(res.lateDeductCents), gross: phpOf(res.grossCents),
           gsis: phpOf(res.gsisCents), philhealth: phpOf(res.philhealthCents), pagibig: phpOf(res.pagibigCents), wtax: phpOf(res.wtaxCents),
           loan: phpOf(res.loanCents), totalDeduct: phpOf(res.totalDeductCents), net: phpOf(res.netCents),
-          rulesUsed: { gsis: gsis.id, philhealth: ph.id, pagibig: pi.id, wtax: wtax.id, asOf, loanId: e.loans[0]?.id ?? null },
+          rulesUsed: { gsis: gsis.id, philhealth: ph.id, pagibig: pi.id, wtax: wtax.id, asOf, salaryRateCents:rate, compensationId:h?.id??null, allowanceIds:e.allowances.map(a=>a.id), loanId: e.loans[0]?.id ?? null },
       });
       earnings.push(...res.earningLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
       deductions.push(...res.deductionLines.map(l => ({ employeePayrollId: lineId, label: l.label, amount: phpOf(l.cents) })));
@@ -144,7 +170,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
       data: {
         status: "COMPUTED", progress: 100, employeeCount: employees.length,
         gross: phpOf(gross), deductions: phpOf(deduct), net: phpOf(net),
-        stage: "Computed", log: { push: "Computed & persisted immutably" },
+        stage: "Computed", log: { push: "Computed and persisted as snapshots" },
       },
     });
   }, { timeout: 60_000 });
