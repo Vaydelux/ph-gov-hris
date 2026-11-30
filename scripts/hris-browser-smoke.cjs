@@ -48,7 +48,7 @@ const puppeteer = createRequire(resolve(process.cwd(), "package.json"))("puppete
     await logout();
     await login("other@example.test", other, owner);
     await page.goto(origin.href+"#/loans",{waitUntil:"domcontentloaded"});
-    await page.waitForFunction(()=>document.body.innerText.includes("Loan records")&&!document.querySelector(".skeleton")&&document.body.innerText.includes("No records"),{timeout:20000}).catch(async()=>{assert.equal(await page.evaluate(()=>document.body.innerText.includes("Synthetic owner")),false);});
+    await page.waitForFunction(()=>document.body.innerText.includes("Loan records")&&!document.querySelector(".skeleton")&&document.body.innerText.includes("No records found"),{timeout:20000});
     assert.equal(await page.evaluate(()=>document.body.innerText.includes("Synthetic owner")),false);
     await logout();
     console.log("Chromium production-mode session and owned payslip smoke passed");
