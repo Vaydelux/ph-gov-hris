@@ -2,6 +2,7 @@ import { BadgeCheck, Banknote, CalendarDays, CheckCircle2, Download, FileText, L
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import api from "../lib/api";
+import { config } from "../lib/config";
 import { downloadText, fmtDateMed, fmtDateTime, num, php } from "../lib/core";
 import type { EmployeePayroll, PayrollRunStatus } from "../lib/contracts";
 import { canSee, useApi, useApp } from "../state/store";
@@ -24,6 +25,7 @@ export function PayrollPage() {
     } catch (e) { toast(e instanceof Error ? e.message : "Failed to queue payroll", "error"); }
     finally { setGenerating(false); r.reload(); }
   };
+  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>;
   if (r.loading || !r.data) return <div><div className="skeleton mb-6 h-10 w-64" /><div className="grid gap-4 lg:grid-cols-3">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton h-40" />)}</div></div>;
   return (
     <div>
@@ -117,15 +119,15 @@ export function PayrollRunPage() {
     try {
       const res = await api.bankFile(id!);
       downloadText(res.filename, res.csv);
-      toast("Bank file exported", "success", "Boundary export — the bank API integration plugs in here.");
+      toast(config.isPreview ? "Preview bank file exported" : "Reconciliation CSV exported", "success", "Not an authorized bank disbursement instruction.");
     } catch (e) { toast(e instanceof Error ? e.message : "Export failed", "error"); }
   };
 
   const stageIdx = run ? FLOW.indexOf(run.status) : -1;
   const rows = useMemo(() => (r.data?.rows ?? []).filter((x) => `${x.snapshot.fullName} ${x.snapshot.employeeNo} ${x.snapshot.position}`.toLowerCase().includes(q.toLowerCase())), [r.data, q]);
 
+  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>;
   if (r.loading || !r.data || !run) return <div><div className="skeleton mb-6 h-10 w-80" /><div className="skeleton h-72 w-full" /></div>;
-  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p></Card>;
 
   return (
     <div>
@@ -165,8 +167,8 @@ export function PayrollRunPage() {
             {canSee(user, "payroll.verify") && run.status === "COMPUTED" && <Button loading={acting === "Verification"} onClick={() => act("Verification", () => api.verifyRun(id!))} icon={BadgeCheck}>Verify totals</Button>}
             {canSee(user, "payroll.approve") && run.status === "VERIFIED" && <Button loading={acting === "Approval"} onClick={() => act("Approval", () => api.approveRun(id!))} icon={Landmark}>Approve run</Button>}
             {canSee(user, "payroll.release") && run.status === "APPROVED" && <Button variant="gold" loading={acting === "Release"} onClick={() => act("Release", () => api.releaseRun(id!))} icon={Banknote}>Release payroll</Button>}
-            {canSee(user, "payroll.generate") && ["DRAFT", "QUEUED", "COMPUTING", "COMPUTED"].includes(run.status) && <Button variant="outline" loading={acting === "Cancel"} onClick={() => act("Cancel", () => api.cancelRun(id!))} icon={XCircle}>Cancel run</Button>}
-            {canSee(user, "payroll.export") && run.status === "RELEASED" && <Button variant="navy" onClick={bank} icon={Download}>Bank file</Button>}
+            {config.isPreview && canSee(user, "payroll.generate") && ["DRAFT", "QUEUED", "COMPUTING", "COMPUTED"].includes(run.status) && <Button variant="outline" loading={acting === "Cancel"} onClick={() => act("Cancel", () => api.cancelRun(id!))} icon={XCircle}>Cancel run</Button>}
+            {canSee(user, "payroll.export") && run.status === "RELEASED" && <Button variant="navy" onClick={bank} icon={Download}>{config.isPreview ? "Bank file" : "Reconciliation CSV"}</Button>}
           </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-ink-100 pt-3 text-[11.5px] text-ink-400">
@@ -229,7 +231,7 @@ export function PayrollRunPage() {
             {([["GSIS", r.data.rulesUsed.gsis], ["PhilHealth", r.data.rulesUsed.philhealth], ["Pag-IBIG", r.data.rulesUsed.pagibig], ["Withholding tax", r.data.rulesUsed.wtax]] as const).map(([k, rule]) => (
               <div key={k} className="flex items-center justify-between gap-2 rounded-md border border-ink-100 px-3 py-2">
                 <span className="font-semibold text-navy-900">{k}</span>
-                <span className="flex items-center gap-1.5 text-right text-[11.5px] text-ink-400">effective {rule?.effectiveFrom}{rule?.demo && <Tag tone="amber">DEMO</Tag>}</span>
+                <span className="flex items-center gap-1.5 text-right text-[11.5px] text-ink-400">{rule ? `effective ${rule.effectiveFrom}` : "Not resolved in snapshot"}{rule?.demo && <Tag tone="amber">DEMO</Tag>}</span>
               </div>
             ))}
           </div>
