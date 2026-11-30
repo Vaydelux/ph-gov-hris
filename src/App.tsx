@@ -10,6 +10,7 @@ import { ApplicantApplicationsPage, ApplicantLoginPage, ForgotPasswordPage, Logi
 import { AttendancePage, AdjustmentsPage, DTRPage } from "./pages/Attendance";
 import { DashboardPage } from "./pages/Dashboard";
 import { EmployeeProfilePage, EmployeesPage } from "./pages/Employees";
+import { DirectoryPage, DirectoryEmployeePage } from "./pages/Directory";
 import { LeavePage } from "./pages/Leave";
 import { AllowancesPage, DeductionsPage, LoansPage } from "./pages/Money";
 import { MyPayslipsPage, PayrollPage, PayrollRunPage } from "./pages/Payroll";
@@ -151,8 +152,8 @@ export default function App() {
             {/* internal HRIS */}
             <Route element={<RequireAuth><AppShell /></RequireAuth>}>
               <Route path="/dashboard" element={<DashboardPage />} />
-              <Route path="/employees" element={<RequirePerm perm="employees.read"><EmployeesPage /></RequirePerm>} />
-              <Route path="/employees/:id" element={<RequirePerm perm="employees.read"><EmployeeProfilePage /></RequirePerm>} />
+              <Route path="/employees" element={<RequirePerm perm="employees.read">{config.isPreview ? <EmployeesPage /> : <DirectoryPage />}</RequirePerm>} />
+              <Route path="/employees/:id" element={<RequirePerm perm="employees.read">{config.isPreview ? <EmployeeProfilePage /> : <DirectoryEmployeePage />}</RequirePerm>} />
               <Route path="/attendance" element={<RequirePerm perm="attendance.read"><AttendancePage /></RequirePerm>} />
               <Route path="/attendance/dtr" element={<DTRPage />} />
               <Route path="/attendance/adjustments" element={<AdjustmentsPage />} />
