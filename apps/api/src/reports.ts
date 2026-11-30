@@ -4,7 +4,7 @@
  * files land in PRIVATE Supabase Storage, downloads use short-lived signed
  * URLs issued by this API after an authorization check.
  */
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, NotFoundException, Param, Post, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Inject, NotFoundException, Param, Post, ServiceUnavailableException } from "@nestjs/common";
 import { Queue } from "bullmq";
 import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
@@ -18,7 +18,7 @@ const storage = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
 
 @Controller("reports")
 export class ReportsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   private async enqueue(id: string) {
     try {
