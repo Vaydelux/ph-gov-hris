@@ -11,6 +11,7 @@ import { DirectoryController } from "./directory";
 import { AuditController } from "./audit";
 import { WorkforceController } from "./workforce";
 import { WorkforceReviewController } from "./workforce-review";
+import { OperationsController } from "./operations";
 
 /**
  * Global guards: every route requires a verified Supabase JWT, then capability
@@ -19,7 +20,7 @@ import { WorkforceReviewController } from "./workforce-review";
  * are authoritative (per architecture decision).
  */
 @Module({
-  controllers: [HealthController, PayrollController, ReportsController, SessionController, NotificationsController, DirectoryController, AuditController, WorkforceController, WorkforceReviewController],
+  controllers: [HealthController, PayrollController, ReportsController, SessionController, NotificationsController, DirectoryController, AuditController, WorkforceController, WorkforceReviewController, OperationsController],
   providers: [
     PrismaService,
     PayrollService,
