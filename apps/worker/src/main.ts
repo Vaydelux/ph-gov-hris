@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { reconcileQueued } from "./reconcile";
 import { canGenerateReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
 import { finalizeReport } from "../../../packages/report-processing/src/finalize-report";
+import { publishReportArtifact } from "../../../packages/report-processing/src/artifact-lifecycle";
 import { createClient } from "@supabase/supabase-js";
 import { Queue, QueueEvents, Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
@@ -117,13 +118,21 @@ const reportsWorker = new Worker(
 
     // Each attempt gets a distinct object; a losing retry must never overwrite a committed report.
     const path = `reports/${reportId}/${randomUUID()}/${fileName}`;
-    const { error } = await storage.storage.from("hris-private").upload(path, buffer, { contentType: mime, upsert: false });
-    if (error) throw new Error(`storage upload failed: ${error.message}`);
-
-    const committed = await finalizeReport(prisma, reportId, { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength });
-    if (!committed) {
-      // A competing attempt committed its own object. Remove only this attempt's object.
-      await storage.storage.from("hris-private").remove([path]).catch(() => undefined);
+    const artifact = { name: fileName, mime, storagePath: path, sizeBytes: buffer.byteLength };
+    const result = await publishReportArtifact(artifact, {
+      upload: async item => {
+        const { error } = await storage.storage.from("hris-private").upload(item.storagePath, buffer, { contentType: item.mime, upsert: false });
+        if (error) throw new Error("Report object upload failed; inspect storage separately");
+      },
+      finalize: item => finalizeReport(prisma, reportId, item),
+      isReferenced: async objectPath => (await prisma.generatedFile.count({ where: { storagePath: objectPath } })) > 0,
+      remove: async objectPath => {
+        const { error } = await storage.storage.from("hris-private").remove([objectPath]);
+        if (error) throw new Error("Report object cleanup failed");
+      },
+    });
+    if (result !== "committed") {
+      log("report.duplicate_attempt", { reportId, disposition: result });
       return;
     }
     log("report.done", { reportId, path });
