@@ -190,9 +190,23 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     await computeRun(peer, run.id);
     expect(await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } })).toEqual(lines);
   });
+  let periodOffset=0;
   async function newPeriod() {
-    return db.payrollPeriod.create({ data: { label: randomUUID(), from: day("2026-12-01"), to: day("2026-12-31"), cutoff: day("2026-12-31") } });
+    const offset=periodOffset++;
+    const from=new Date(Date.UTC(2027,offset,1)),to=new Date(Date.UTC(2027,offset+1,0));
+    return db.payrollPeriod.create({data:{label:randomUUID(),from,to,cutoff:to}});
   }
+  it("serializes overlapping period creation across distinct period IDs",async()=>{
+    const a=await newPeriod();
+    const b=await db.payrollPeriod.create({data:{label:randomUUID(),from:a.from,to:a.to,cutoff:a.to}});
+    const add=vi.fn().mockResolvedValue({});
+    const outcomes=await Promise.allSettled([service(db,{add}).generate(a.id,actor),service(peer,{add}).generate(b.id,actor)]);
+    expect(outcomes.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const rejected=outcomes.find(x=>x.status==="rejected") as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({response:{code:"PAYROLL_PERIOD_OVERLAP"}});
+    expect(await db.payrollRun.count({where:{periodId:{in:[a.id,b.id]}}})).toBe(1);
+    expect(add).toHaveBeenCalledTimes(1);
+  });
   it("serializes competing generation requests into one run and one audit", async () => {
     const period = await newPeriod();
     const add = vi.fn().mockResolvedValue({});
@@ -370,6 +384,17 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     await expect(service(peer).release(run.id,actor)).rejects.toMatchObject({response:{code:"PAYROLL_RECONCILIATION_REQUIRED"}});
     expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(0);
     expect(await auditCount(run.id,"payroll.release")).toBe(0);
+  });
+  it("blocks overlapping releases for the same employee even across distinct runs",async()=>{
+    const a=await fixture("APPROVED",true),b=await fixture("APPROVED",true);
+    const line=await db.employeePayroll.findUniqueOrThrow({where:{id:a.lineId}});
+    await db.employeePayroll.update({where:{id:b.lineId},data:{employeeId:line.employeeId,rulesUsed:{loanId:a.loanId}}});
+    const results=await Promise.allSettled([service(db).release(a.run.id,actor),service(peer).release(b.run.id,actor)]);
+    expect(results.filter(x=>x.status==="fulfilled")).toHaveLength(1);
+    const rejected=results.find(x=>x.status==="rejected") as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({response:{code:"PAYROLL_PERIOD_OVERLAP"}});
+    expect(await db.payslip.count({where:{employeePayrollId:{in:[a.lineId,b.lineId]}}})).toBe(1);
+    expect(await db.loanLedgerEntry.count({where:{loanId:a.loanId,type:"PAYROLL_PAYMENT"}})).toBe(1);
   });
   it("posts the last exact installment once and closes the loan at zero",async()=>{
     const {run,loanId}=await fixture("APPROVED",true);

@@ -1,6 +1,7 @@
 import { NotFoundException } from "@nestjs/common";
 import type { PrismaClient } from "@prisma/client";
 import { decimalCents } from "./payroll-view";
+import {countOverlappingPaidEmployees} from "../../../packages/payroll-processing/src/period-integrity";
 
 /** Diagnostic only: does not alter payroll, balances, attendance, or release state. */
 export async function reconcilePayroll(prisma: PrismaClient, id: string) {
@@ -25,9 +26,11 @@ export async function reconcilePayroll(prisma: PrismaClient, id: string) {
       WHERE "runId"=${id}::uuid AND (gross-"totalDeduct"<>net OR loan>"totalDeduct")
     `;
     const lineIdentityErrors=Number(identity.count);
+    const overlappingPaidEmployees=await countOverlappingPaidEmployees(tx,id,run.period.from,run.period.to);
     const discrepancies: string[] = [];
     const evaluated = ["COMPUTED", "VERIFIED", "APPROVED", "RELEASED"].includes(run.status);
     if (evaluated) {
+      if(overlappingPaidEmployees)discrepancies.push("OVERLAPPING_RELEASED_EMPLOYEES");
       if (invalidLines) discrepancies.push("INVALID_LINE_AMOUNTS");
       if (lineIdentityErrors) discrepancies.push("LINE_NET_IDENTITY");
       if (totals._count !== run.employeeCount) discrepancies.push("EMPLOYEE_COUNT");
@@ -42,6 +45,6 @@ export async function reconcilePayroll(prisma: PrismaClient, id: string) {
       } else if (slips || postings._count) discrepancies.push("PREMATURE_RELEASE_ARTIFACTS");
     }
     return { runId: id, status: run.status, evaluated, balanced: evaluated && discrepancies.length === 0, discrepancies,
-      counts: { invalidLines, lineIdentityErrors, employees: totals._count, attendanceSnapshots: snapshots, payslips: slips, debtLines, loanPostings: postings._count, attendanceRows, finalizedRows }, amounts };
+      counts: { overlappingPaidEmployees,invalidLines, lineIdentityErrors, employees: totals._count, attendanceSnapshots: snapshots, payslips: slips, debtLines, loanPostings: postings._count, attendanceRows, finalizedRows }, amounts };
   }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
 }

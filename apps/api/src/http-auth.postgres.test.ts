@@ -309,6 +309,10 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       expect(await db.leaveRequest.findUniqueOrThrow({where:{id:filed}})).toMatchObject({employeeId,status:"PENDING_SUPERVISOR",workingDays:1});
       expect(await db.leaveLedgerEntry.count({where:{refId:filed}})).toBe(0);
       expect(await db.auditLog.count({where:{entityId:filed,action:"leave.file_pending"}})).toBe(1);
+      expect((await request("/workforce/review/leave/"+filed+"/preflight",a)).status).toBe(403);
+      const preflight=await request<{approvalEnabled:boolean;issues:string[]}>("/workforce/review/leave/"+filed+"/preflight",admin);
+      expect(preflight.status).toBe(200);expect(preflight.data.approvalEnabled).toBe(false);expect(preflight.data.issues).toContain("INVALID_STATE");
+      expect(await db.leaveLedgerEntry.count({where:{refId:filed}})).toBe(0);
       expect((await request("/workforce/leave/"+filed+"/cancel",a,"POST")).status).toBe(201);
       await db.rolePermission.delete({where:{id:filingGrant.id}});
       expect((await request("/workforce/leave",a,"POST",filing)).status).toBe(403);

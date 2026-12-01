@@ -22,6 +22,7 @@ import { decimalCents, lineView, periodView, runView } from "./payroll-view";
 import { reconcilePayroll } from "./payroll-reconciliation";
 import { diagnoseLoan } from "./loan-reconciliation";
 import { governanceIssue,validPolicyEvidence } from "../../../packages/payroll-processing/src/governance";
+import {lockPayrollCalendar,countOverlappingPaidEmployees} from "../../../packages/payroll-processing/src/period-integrity";
 import { productionPayrollEnabled } from "../../../packages/payroll-processing/src/policy-guard";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
@@ -62,6 +63,7 @@ export class PayrollService implements OnModuleDestroy {
     const key = `run:${periodId.toLowerCase()}`;
     periodId = periodId.toLowerCase();
     const run = await this.prisma.$transaction(async (tx) => {
+      await lockPayrollCalendar(tx);
       // Serialize creation and check closed state after acquiring the row lock.
       // Prisma's parameterized tag keeps the user-supplied UUID out of SQL syntax.
       await tx.$queryRaw`SELECT id FROM "PayrollPeriod" WHERE id = ${periodId}::uuid FOR UPDATE`;
@@ -74,6 +76,9 @@ export class PayrollService implements OnModuleDestroy {
           throw new ConflictException({ code: "RUN_REQUIRES_REVIEW", message: "Existing failed or cancelled run requires operator review." });
         return existing;
       }
+      if(period.from>period.to)throw new ConflictException({code:"INVALID_PERIOD",message:"Payroll period dates are inverted."});
+      const overlap=await tx.payrollRun.count({where:{period:{from:{lte:period.to},to:{gte:period.from}},status:{not:"CANCELLED"}}});
+      if(overlap)throw new ConflictException({code:"PAYROLL_PERIOD_OVERLAP",message:"An existing payroll run overlaps this period; review before creating another."});
       const created = await tx.payrollRun.create({
         data: { periodId, status: "QUEUED", idempotencyKey: key, stage: "Queued", createdBy: actor.sub, log: ["Queued for worker"] },
       });
@@ -136,11 +141,13 @@ export class PayrollService implements OnModuleDestroy {
   async release(runId: string, actor: AuthUser) {
     this.assertProductionPolicy();
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockPayrollCalendar(tx);
       const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { period: true } });
       if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
       if (run.status !== "APPROVED") throw new ConflictException({ code: "INVALID_STATE", message: "Only APPROVED runs release." });
       assertPayrollTransition(run.status, "RELEASED");
       this.assertGovernance("release",actor,run);
+      if(run.period.closed||run.period.from>run.period.to)throw new ConflictException({code:"PERIOD_CLOSED",message:"Closed or invalid payroll period."});
 
       // Claim before side effects. The transaction rolls back the claim on any error.
       const changed = await tx.payrollRun.updateMany({
@@ -150,6 +157,8 @@ export class PayrollService implements OnModuleDestroy {
       if (changed.count !== 1) {
         throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while release was being applied. Refresh and retry." });
       }
+      if(await countOverlappingPaidEmployees(tx,runId,run.period.from,run.period.to))
+        throw new ConflictException({code:"PAYROLL_PERIOD_OVERLAP",message:"Employees already appear in overlapping released payroll."});
       const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, gross:true,totalDeduct:true,net:true,rulesUsed: true } });
       // Never release inconsistent individual arithmetic, even when totals cancel.
       let sumGross=0n,sumDeduct=0n,sumNet=0n;

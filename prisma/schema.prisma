@@ -532,6 +532,7 @@ model LeaveLedgerEntry {
   employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Restrict)
   @@index([employeeId, leaveTypeId, at])
+  @@index([refId])
 }
 
 model LeaveRequest {
@@ -561,6 +562,7 @@ model LeaveApproval {
   note      String?
   at        DateTime    @default(now())
   request   LeaveRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@index([requestId,stage])
 }
 
 // ================= payroll =================
@@ -599,6 +601,7 @@ model PayrollPeriod {
   cutoff  DateTime      @db.Date
   closed  Boolean       @default(false)
   runs    PayrollRun[]
+  @@index([from,to])
 }
 
 model PayrollRun {

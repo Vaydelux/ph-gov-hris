@@ -8,6 +8,7 @@ import { has,linkedEmployee,workforceScope } from "./workforce-scope";
 import { processAttendance } from "@gov-hris/contracts";
 import { diagnoseLoan, diagnoseLoanSchedule } from "./loan-reconciliation";
 import { diagnoseLeave } from "./leave-entitlement";
+import {leaveApprovalPreflight} from "./leave-preflight";
 
 const uuid=z.string().uuid();
 const decision=z.object({action:z.enum(["APPROVE","REJECT"]),note:z.string().trim().min(5).max(500)}).strict();
@@ -73,6 +74,18 @@ export class WorkforceReviewController{
    await writeAudit(db,{actorId:user.sub,actorName:user.fullName,action:"attendance.review_correction",entity:"AttendanceAdjustment",entityId:id,before:{status:"PENDING"},after:{status,reviewNote:input.note},requestId:randomUUID()});
    return {id,status};
   });
+ }
+ @Get("leave/:id/preflight")
+ async leavePreflight(@Param("id")id:string,@CurrentUser()user:AuthUser){
+  validId(id);if(!has(user,"leave.approve.hr"))throw new ForbiddenException();
+  return this.prisma.$transaction(async db=>{
+   const scope=await workforceScope(db,user,"leave");
+   const row=await db.leaveRequest.findFirst({where:{id,employee:scope}});
+   if(!row)throw new NotFoundException();
+   const me=await linkedEmployee(db,user);
+   if(me?.id===row.employeeId)throw new ForbiddenException();
+   return leaveApprovalPreflight(db,row,user.sub);
+  },{isolationLevel:"RepeatableRead"});
  }
  @Post("leave/:id")
  async reviewLeave(@Param("id")id:string,@Body()raw:unknown,@CurrentUser()user:AuthUser){
