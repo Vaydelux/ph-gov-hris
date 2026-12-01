@@ -18,9 +18,18 @@ export async function reconcilePayroll(prisma: PrismaClient, id: string) {
     const amounts = { grossCents: decimalCents(totals._sum.gross ?? "0"), deductionsCents: decimalCents(totals._sum.totalDeduct ?? "0"),
       netCents: decimalCents(totals._sum.net ?? "0"), loanCents: decimalCents(totals._sum.loan ?? "0"),
       postedLoanCents: decimalCents(postings._sum.amount ?? "0") };
+    // Aggregates can cancel offsetting errors; count individual arithmetic violations in SQL.
+    const invalidLines = await tx.employeePayroll.count({where:{runId,OR:[{gross:{lt:0}},{totalDeduct:{lt:0}},{loan:{lt:0}}]}});
+    const [identity] = await tx.$queryRaw<{ count: bigint }[]>`
+      SELECT COUNT(*) AS count FROM "EmployeePayroll"
+      WHERE "runId"=${id}::uuid AND gross-"totalDeduct"<>net
+    `;
+    const lineIdentityErrors=Number(identity.count);
     const discrepancies: string[] = [];
     const evaluated = ["COMPUTED", "VERIFIED", "APPROVED", "RELEASED"].includes(run.status);
     if (evaluated) {
+      if (invalidLines) discrepancies.push("INVALID_LINE_AMOUNTS");
+      if (lineIdentityErrors) discrepancies.push("LINE_NET_IDENTITY");
       if (totals._count !== run.employeeCount) discrepancies.push("EMPLOYEE_COUNT");
       if (amounts.grossCents !== decimalCents(run.gross) || amounts.deductionsCents !== decimalCents(run.deductions) || amounts.netCents !== decimalCents(run.net))
         discrepancies.push("RUN_TOTALS");
@@ -33,6 +42,6 @@ export async function reconcilePayroll(prisma: PrismaClient, id: string) {
       } else if (slips || postings._count) discrepancies.push("PREMATURE_RELEASE_ARTIFACTS");
     }
     return { runId: id, status: run.status, evaluated, balanced: evaluated && discrepancies.length === 0, discrepancies,
-      counts: { employees: totals._count, attendanceSnapshots: snapshots, payslips: slips, debtLines, loanPostings: postings._count, attendanceRows, finalizedRows }, amounts };
+      counts: { invalidLines, lineIdentityErrors, employees: totals._count, attendanceSnapshots: snapshots, payslips: slips, debtLines, loanPostings: postings._count, attendanceRows, finalizedRows }, amounts };
   }, { isolationLevel: "RepeatableRead", timeout: 15_000 });
 }

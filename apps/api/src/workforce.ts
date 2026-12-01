@@ -1,3 +1,4 @@
+import { workforceDay } from "./workforce-date";
 import { BadRequestException,Body,ConflictException,Controller,ForbiddenException,Get,Inject,NotFoundException,Param,Post,Query } from "@nestjs/common";
 import { z } from "zod";
 import { CurrentUser,type AuthUser } from "./auth";
@@ -10,7 +11,7 @@ import { workingDaysInclusive } from "@gov-hris/contracts";
 
 const pageSchema=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),pageSize:z.coerce.number().int().min(1).max(100).default(20),employeeId:z.string().uuid().optional(),mine:z.enum(["true","false"]).default("true")});
 const monthSchema=z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).refine(s=>Number(s.slice(0,4))>=2000&&Number(s.slice(0,4))<=2100);
-const monthNow=()=>new Date().toISOString().slice(0,7);
+const monthNow=()=>workforceDay().toISOString().slice(0,7);
 const employeeSelect={id:true,firstName:true,lastName:true,employeeNo:true} as const;
 const name=(e:{firstName:string;lastName:string})=>e.firstName+" "+e.lastName;
 const date=(d:Date)=>d.toISOString().slice(0,10);
@@ -102,8 +103,7 @@ export class WorkforceController {
     const iso=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s=>{const d=new Date(s+"T00:00:00Z");return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===s;});
     const input=parse(z.object({leaveTypeId:z.string().uuid(),startDate:iso,endDate:iso,reason:z.string().trim().min(5).max(500)}).strict(),raw);
     const start=new Date(input.startDate+"T00:00:00Z"),end=new Date(input.endDate+"T00:00:00Z");
-    const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Manila",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
-    const today=["year","month","day"].map(k=>parts.find(p=>p.type===k)?.value).join("-");
+    const today=date(workforceDay());
     if(input.startDate<today||end<start||end.getTime()-start.getTime()>30*86400000||start.getUTCFullYear()!==end.getUTCFullYear())
       throw new BadRequestException({code:"INVALID_DATES",message:"Select a current or future period of at most 31 calendar days within one year."});
     const review=(message:string):never=>{throw new ConflictException({code:"LEAVE_REVIEW_REQUIRED",message});};
@@ -141,6 +141,7 @@ export class WorkforceController {
     return this.prisma.$transaction(async db=>{
       const me=await linkedEmployee(db,user);
       if(!me)throw new NotFoundException();
+      await db.$queryRaw`SELECT id FROM "Employee" WHERE id=${me.id}::uuid FOR UPDATE`;
       const row=await db.leaveRequest.findFirst({where:{id,employeeId:me.id}});
       if(!row)throw new NotFoundException();
       if(row.status!=="PENDING_SUPERVISOR"&&row.status!=="PENDING_HR")throw new ConflictException({code:"INVALID_STATE",message:"Only pending leave requests may be cancelled here."});
@@ -155,7 +156,7 @@ export class WorkforceController {
   summary(@CurrentUser()user:AuthUser){
     return this.prisma.$transaction(async db=>{
       const [attendance,leave,loan]=await Promise.all([workforceScope(db,user,"attendance"),workforceScope(db,user,"leave"),workforceScope(db,user,"loan")]);
-      const today=new Date();today.setUTCHours(0,0,0,0);
+      const today=workforceDay();
       const [attendanceRows,pendingLeave,activeLoans,unreadNotifications]=await Promise.all([db.attendanceDay.count({where:{employee:attendance,date:today}}),db.leaveRequest.count({where:{employee:leave,status:{in:["PENDING_SUPERVISOR","PENDING_HR"]}}}),db.employeeLoan.count({where:{employee:loan,status:"ACTIVE"}}),db.notification.count({where:{userId:user.sub,read:false}})]);
       return {asOf:date(today),attendanceRows,pendingLeave,activeLoans,unreadNotifications};
     },{isolationLevel:"RepeatableRead"});

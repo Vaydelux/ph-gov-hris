@@ -1,3 +1,4 @@
+import { workforceDay } from "./workforce-date";
 import { BadRequestException,Body,ConflictException,Controller,ForbiddenException,Get,Inject,NotFoundException,Param,Post,Query } from "@nestjs/common";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
@@ -5,7 +6,7 @@ import { CurrentUser,type AuthUser } from "./auth";
 import { PrismaService,writeAudit } from "./platform";
 import { has,linkedEmployee,workforceScope } from "./workforce-scope";
 import { processAttendance } from "@gov-hris/contracts";
-import { diagnoseLoan } from "./loan-reconciliation";
+import { diagnoseLoan, diagnoseLoanSchedule } from "./loan-reconciliation";
 import { diagnoseLeave } from "./leave-entitlement";
 
 const uuid=z.string().uuid();
@@ -78,7 +79,12 @@ export class WorkforceReviewController{
   validId(id);const input=validated(decision,raw);
   return this.prisma.$transaction(async db=>{
    const scope=await workforceScope(db,user,"leave");
-   const row=await db.leaveRequest.findFirst({where:{id,employee:scope}});
+   const initial=await db.leaveRequest.findFirst({where:{id,employee:scope},select:{employeeId:true}});
+   if(!initial)throw new NotFoundException();
+   // Shared lock order with filing and pending cancellation. Re-read state and scope after waiting.
+   await db.$queryRaw`SELECT id FROM "Employee" WHERE id=${initial.employeeId}::uuid FOR UPDATE`;
+   const currentScope=await workforceScope(db,user,"leave");
+   const row=await db.leaveRequest.findFirst({where:{id,employeeId:initial.employeeId,employee:currentScope}});
    if(!row)throw new NotFoundException();
    const me=await linkedEmployee(db,user);
    if(me?.id===row.employeeId)throw new ForbiddenException();
@@ -99,9 +105,9 @@ export class WorkforceReviewController{
  async entitlement(@CurrentUser()user:AuthUser){
   return this.prisma.$transaction(async db=>{
    const me=await linkedEmployee(db,user);
-   if(!me) return {asOf:new Date().toISOString().slice(0,10),rows:[]};
+   if(!me) return {asOf:workforceDay().toISOString().slice(0,10),rows:[]};
    const employee=await db.employee.findUniqueOrThrow({where:{id:me.id},select:{appointmentType:true}});
-   const asOf=new Date();asOf.setUTCHours(0,0,0,0);
+   const asOf=workforceDay();
    const types=await db.leaveType.findMany({where:{active:true},select:{id:true,name:true,code:true,requiresDoc:true,policies:{where:{effectiveFrom:{lte:asOf}},take:1001}},orderBy:{code:"asc"},take:101});
    if(types.length>100)conflict("POLICY_REVIEW","Too many leave types for bounded diagnostic.");
    const entries=await db.leaveLedgerEntry.findMany({where:{employeeId:me.id,at:{lte:new Date()}},select:{leaveTypeId:true,type:true,daysH:true,refId:true},take:10001});
@@ -125,11 +131,13 @@ export class WorkforceReviewController{
   validId(id);
   return this.prisma.$transaction(async db=>{
    const scope=await workforceScope(db,user,"loan");
-   const loan=await db.employeeLoan.findFirst({where:{id,employee:scope},select:{id:true,status:true,balance:true}});
+   const loan=await db.employeeLoan.findFirst({where:{id,employee:scope},select:{id:true,status:true,balance:true,termMonths:true}});
    if(!loan)throw new NotFoundException();
    const entries=await db.loanLedgerEntry.findMany({where:{loanId:id},select:{type:true,amount:true,refType:true,refId:true},take:10001});
    if(entries.length>10000)conflict("LEDGER_REVIEW","Ledger exceeds bounded diagnostic limit.");
-   return {id,status:loan.status,...diagnoseLoan(loan.balance,loan.status,entries)};
+   const schedule=await db.loanPaymentSchedule.findMany({where:{loanId:id},orderBy:{seq:"asc"},select:{seq:true,amount:true,paidAt:true,paidVia:true},take:1001});
+   return {id,status:loan.status,...diagnoseLoan(loan.balance,loan.status,entries),
+    schedule:schedule.length>1000?{consistent:false,issues:["SCHEDULE_LIMIT"],installmentCount:schedule.length,totalCents:null,markedPaidCents:null,allocationVerified:false as const}:diagnoseLoanSchedule(loan.termMonths,loan.balance,entries,schedule)};
   },{isolationLevel:"RepeatableRead"});
  }
 }

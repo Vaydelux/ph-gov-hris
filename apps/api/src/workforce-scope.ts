@@ -1,3 +1,4 @@
+import { workforceDay } from "./workforce-date";
 import type { Prisma } from "@prisma/client";
 import type { AuthUser } from "./auth";
 
@@ -21,7 +22,7 @@ export async function workforceScope(db:Prisma.TransactionClient,user:AuthUser,d
   const allowed:Prisma.EmployeeWhereInput[]=[own];
   if(user.roleCodes.includes("DEPARTMENT_HEAD"))allowed.push({departmentId:me.departmentId});
   if(user.roleCodes.includes("SUPERVISOR")){
-    const today=new Date();today.setUTCHours(0,0,0,0);
+    const today=workforceDay();
     allowed.push({supervisorHistory:{some:{supervisorId:me.id,from:{lte:today},OR:[{to:null},{to:{gte:today}}]}}});
   }
   return {OR:allowed};

@@ -25,3 +25,38 @@ export function diagnoseLoan(balance:Money,status:string,entries:Entry[]){
   if(evaluable&&expected!==BigInt(recorded))issues.add("BALANCE_MISMATCH");
   return {recordedCents:recorded,expectedCents:evaluable?Number(expected):null,balanced:evaluable&&issues.size===0,evaluable,issues:[...issues],entryCount:entries.length};
 }
+
+type ScheduleRow={seq:number;amount:Money;paidAt:Date|null;paidVia:string|null};
+/** Amount/marker diagnostic only; it cannot establish installment-to-receipt allocation. */
+export function diagnoseLoanSchedule(termMonths:number,balance:Money,entries:Entry[],schedule:ScheduleRow[]){
+ const issues=new Set<string>();
+ const ledger=diagnoseLoan(balance,"ACTIVE",entries);
+ // Zero balance is valid for a paid loan; evaluate ledger with the corresponding state.
+ const checked=ledger.recordedCents===0?diagnoseLoan(balance,"PAID",entries):ledger;
+ if(!checked.balanced)issues.add("LEDGER_REVIEW_REQUIRED");
+ if(!Number.isSafeInteger(termMonths)||termMonths<=0||schedule.length!==termMonths)issues.add("SCHEDULE_TERM_MISMATCH");
+ if(!schedule.length)issues.add("SCHEDULE_MISSING");
+ const seqs=new Set<number>();
+ let total=0n,paid=0n;
+ for(const row of schedule){
+  if(!Number.isSafeInteger(row.seq)||row.seq<1||row.seq>termMonths||seqs.has(row.seq))issues.add("SCHEDULE_SEQUENCE_INVALID");
+  seqs.add(row.seq);
+  const amount=BigInt(decimalCents(row.amount));
+  if(amount<=0n)issues.add("SCHEDULE_AMOUNT_INVALID");
+  total+=amount;
+  if(row.paidAt){paid+=amount;if(!Number.isFinite(row.paidAt.getTime())||!row.paidVia?.trim())issues.add("SCHEDULE_PAYMENT_MARKER_INVALID");}
+  else if(row.paidVia!==null)issues.add("SCHEDULE_PAYMENT_MARKER_INVALID");
+ }
+ const opening=entries.filter(e=>e.type==="DISBURSEMENT").reduce((sum,e)=>sum+BigInt(decimalCents(e.amount)),0n);
+ const repayments=entries.filter(e=>e.type==="PAYROLL_PAYMENT"||e.type==="MANUAL_PAYMENT").reduce((sum,e)=>sum+BigInt(decimalCents(e.amount)),0n);
+ if(checked.balanced){
+  if(total!==opening)issues.add("SCHEDULE_PRINCIPAL_MISMATCH");
+  if(paid!==repayments)issues.add("SCHEDULE_PAYMENT_TOTAL_MISMATCH");
+  if(total-paid!==BigInt(checked.recordedCents))issues.add("SCHEDULE_BALANCE_MISMATCH");
+ }
+ if(total>BigInt(Number.MAX_SAFE_INTEGER)||total<0n||paid>BigInt(Number.MAX_SAFE_INTEGER)||paid<0n)issues.add("SCHEDULE_UNSAFE_TOTAL");
+ return {consistent:issues.size===0,issues:[...issues],installmentCount:schedule.length,
+  totalCents:total>=0n&&total<=BigInt(Number.MAX_SAFE_INTEGER)?Number(total):null,
+  markedPaidCents:paid>=0n&&paid<=BigInt(Number.MAX_SAFE_INTEGER)?Number(paid):null,
+  allocationVerified:false as const};
+}

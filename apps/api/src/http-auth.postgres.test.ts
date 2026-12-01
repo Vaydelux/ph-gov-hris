@@ -162,6 +162,19 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect(detail.data.rows.map((r: { id: string }) => r.id).sort()).toEqual([ownerLine, otherLine].sort());
     const clean = await request<{balanced: boolean; discrepancies: string[]}>("/payroll/" + runId + "/reconciliation", access);
     expect(clean.status).toBe(200); expect(clean.data.balanced).toBe(true);
+    // Equal and opposite corruption preserves run totals but must not pass reconciliation.
+    await db.employeePayroll.update({where:{id:ownerLine},data:{net:"999"}});
+    await db.employeePayroll.update({where:{id:otherLine},data:{net:"1001"}});
+    try {
+      const offset=await request<{balanced:boolean;discrepancies:string[];counts:{lineIdentityErrors:number}}>("/payroll/"+runId+"/reconciliation",access);
+      expect(offset.status).toBe(200);expect(offset.data.balanced).toBe(false);
+      expect(offset.data.discrepancies).toContain("LINE_NET_IDENTITY");
+      expect(offset.data.discrepancies).not.toContain("RUN_TOTALS");
+      expect(offset.data.counts.lineIdentityErrors).toBe(2);
+    } finally {
+      await db.employeePayroll.update({where:{id:ownerLine},data:{net:"1000"}});
+      await db.employeePayroll.update({where:{id:otherLine},data:{net:"1000"}});
+    }
     await db.employeePayroll.update({ where: { id: ownerLine }, data: { net: "999" } });
     const mismatch = await request<{balanced: boolean; discrepancies: string[]}>("/payroll/" + runId + "/reconciliation", access);
     expect(mismatch.data.balanced).toBe(false); expect(mismatch.data.discrepancies).toContain("RUN_TOTALS");
@@ -327,6 +340,8 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       const loan=await db.employeeLoan.findFirstOrThrow({where:{employeeId}});
       const diagnosis=await request<{evaluable:boolean;issues:string[]}>("/workforce/review/loans/"+loan.id,a);
       expect(diagnosis.status).toBe(200);expect(diagnosis.data.evaluable).toBe(false);expect(diagnosis.data.issues).toContain("OPENING_BALANCE_UNVERIFIED");
+      expect(diagnosis.data).toMatchObject({schedule:{consistent:false,issues:expect.arrayContaining(["SCHEDULE_MISSING","LEDGER_REVIEW_REQUIRED"]),allocationVerified:false}});
+      expect(await db.loanPaymentSchedule.count({where:{loanId:loan.id}})).toBe(0);
       expect((await request("/workforce/review/loans/"+loan.id,await token(other))).status).toBe(404);
     }finally{await db.userRole.deleteMany({where:{roleId:role.id,userId:officer}});}
   });

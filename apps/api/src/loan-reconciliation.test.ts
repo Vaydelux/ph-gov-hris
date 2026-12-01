@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {diagnoseLoan} from "./loan-reconciliation";
+import {diagnoseLoan,diagnoseLoanSchedule} from "./loan-reconciliation";
 const e=(type:string,amount:string,refId:string|null="fixture")=>({type,amount,refType:type,refId});
 describe("historical loan diagnostic",()=>{
  it("reconciles explicit opening and repayment without floating-point drift",()=>{
@@ -18,5 +18,26 @@ describe("historical loan diagnostic",()=>{
  it("flags duplicate references, overpayment and paid status mismatch",()=>{
   const x=diagnoseLoan("1","PAID",[e("DISBURSEMENT","100"),e("PAYROLL_PAYMENT","60"),e("PAYROLL_PAYMENT","60")]);
   expect(x.issues).toEqual(expect.arrayContaining(["DUPLICATE_REFERENCE","NEGATIVE_LEDGER_BALANCE","STATUS_BALANCE_MISMATCH"]));
+ });
+});
+
+describe("loan schedule diagnostic (read only)",()=>{
+ const entries=[e("DISBURSEMENT","1000"),e("PAYROLL_PAYMENT","500")];
+ const rows=[{seq:1,amount:"500",paidAt:new Date("2026-11-01"),paidVia:"PAYROLL"},{seq:2,amount:"500",paidAt:null,paidVia:null}];
+ it("checks matching principal, recorded markers and outstanding amount without certifying receipt allocation",()=>{
+  expect(diagnoseLoanSchedule(2,"500",entries,rows)).toMatchObject({consistent:true,totalCents:100000,markedPaidCents:50000,allocationVerified:false});
+ });
+ it("detects missing or duplicate installments and an inconsistent payment marker",()=>{
+  expect(diagnoseLoanSchedule(2,"500",entries,[]).issues).toContain("SCHEDULE_MISSING");
+  expect(diagnoseLoanSchedule(2,"500",entries,[rows[0],{...rows[1],seq:1,paidVia:"MANUAL"}]).issues).toEqual(expect.arrayContaining(["SCHEDULE_SEQUENCE_INVALID","SCHEDULE_PAYMENT_MARKER_INVALID"]));
+ });
+ it("does not silently settle schedule rows after payroll ledger posting",()=>{
+  expect(diagnoseLoanSchedule(2,"500",entries,[{...rows[0],paidAt:null,paidVia:null},rows[1]]).issues).toEqual(expect.arrayContaining(["SCHEDULE_PAYMENT_TOTAL_MISMATCH","SCHEDULE_BALANCE_MISMATCH"]));
+ });
+ it("rejects a ledger discrepancy even with a matching schedule",()=>{
+  expect(diagnoseLoanSchedule(2,"600",entries,rows).issues).toContain("LEDGER_REVIEW_REQUIRED");
+ });
+ it("accepts a fully paid zero balance with matching markers",()=>{
+  expect(diagnoseLoanSchedule(2,"0",[...entries,e("MANUAL_PAYMENT","500")],[rows[0],{...rows[1],paidAt:new Date("2026-12-01"),paidVia:"MANUAL"}]).consistent).toBe(true);
  });
 });
