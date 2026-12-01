@@ -119,6 +119,21 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect((await db.attendanceDay.findUniqueOrThrow({ where: { id: attendanceId } })).finalized).toBe(true);
     expect(await auditCount(run.id, "payroll.release")).toBe(1);
   });
+
+  it("rejects an approved run with premature payslip or loan posting evidence", async () => {
+    for (const artifact of ["payslip","posting"]) {
+      const {run,lineId,loanId,attendanceId}=await fixture("APPROVED",true);
+      if(artifact==="payslip") await db.payslip.create({data:{employeePayrollId:lineId,number:randomUUID()}});
+      else await db.loanLedgerEntry.create({data:{loanId,type:"PAYROLL_PAYMENT",amount:"200",refType:"PAYROLL_RUN",refId:run.id,memo:"Synthetic premature posting",actorId:actor.sub}});
+      await expect(service(peer).release(run.id,actor)).rejects.toMatchObject({response:{code:"RELEASE_ARTIFACT_REVIEW"}});
+      expect((await db.payrollRun.findUniqueOrThrow({where:{id:run.id}})).status).toBe("APPROVED");
+      expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("1000");
+      expect((await db.attendanceDay.findUniqueOrThrow({where:{id:attendanceId}})).finalized).toBe(false);
+      expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(artifact==="payslip"?1:0);
+      expect(await db.loanLedgerEntry.count({where:{refId:run.id}})).toBe(artifact==="posting"?1:0);
+      expect(await auditCount(run.id,"payroll.release")).toBe(0);
+    }
+  });
   it("ignores stale worker deliveries for every non-queued protected state", async () => {
     const { computeRun } = await import("./payroll");
     for (const status of ["COMPUTED", "VERIFIED", "APPROVED", "RELEASED", "FAILED", "CANCELLED"] as const) {

@@ -137,7 +137,7 @@ export class WorkforceReviewController{
    if(entries.length>10000)conflict("LEDGER_REVIEW","Ledger exceeds bounded diagnostic limit.");
    const schedule=await db.loanPaymentSchedule.findMany({where:{loanId:id},orderBy:{seq:"asc"},select:{seq:true,amount:true,paidAt:true,paidVia:true},take:1001});
    return {id,status:loan.status,...diagnoseLoan(loan.balance,loan.status,entries),
-    schedule:schedule.length>1000?{consistent:false,issues:["SCHEDULE_LIMIT"],installmentCount:schedule.length,totalCents:null,markedPaidCents:null,allocationVerified:false as const}:diagnoseLoanSchedule(loan.termMonths,loan.balance,entries,schedule)};
+    schedule:schedule.length>1000?{consistent:false,issues:["SCHEDULE_LIMIT"],installmentCount:schedule.length,totalCents:null,markedPaidCents:null,allocationVerified:false as const}:diagnoseLoanSchedule(loan.termMonths,loan.balance,loan.status,entries,schedule)};
   },{isolationLevel:"RepeatableRead"});
  }
 }

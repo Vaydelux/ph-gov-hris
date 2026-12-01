@@ -25,19 +25,26 @@ describe("loan schedule diagnostic (read only)",()=>{
  const entries=[e("DISBURSEMENT","1000"),e("PAYROLL_PAYMENT","500")];
  const rows=[{seq:1,amount:"500",paidAt:new Date("2026-11-01"),paidVia:"PAYROLL"},{seq:2,amount:"500",paidAt:null,paidVia:null}];
  it("checks matching principal, recorded markers and outstanding amount without certifying receipt allocation",()=>{
-  expect(diagnoseLoanSchedule(2,"500",entries,rows)).toMatchObject({consistent:true,totalCents:100000,markedPaidCents:50000,allocationVerified:false});
+  expect(diagnoseLoanSchedule(2,"500","ACTIVE",entries,rows)).toMatchObject({consistent:true,totalCents:100000,markedPaidCents:50000,allocationVerified:false});
  });
  it("detects missing or duplicate installments and an inconsistent payment marker",()=>{
-  expect(diagnoseLoanSchedule(2,"500",entries,[]).issues).toContain("SCHEDULE_MISSING");
-  expect(diagnoseLoanSchedule(2,"500",entries,[rows[0],{...rows[1],seq:1,paidVia:"MANUAL"}]).issues).toEqual(expect.arrayContaining(["SCHEDULE_SEQUENCE_INVALID","SCHEDULE_PAYMENT_MARKER_INVALID"]));
+  expect(diagnoseLoanSchedule(2,"500","ACTIVE",entries,[]).issues).toContain("SCHEDULE_MISSING");
+  expect(diagnoseLoanSchedule(2,"500","ACTIVE",entries,[rows[0],{...rows[1],seq:1,paidVia:"MANUAL"}]).issues).toEqual(expect.arrayContaining(["SCHEDULE_SEQUENCE_INVALID","SCHEDULE_PAYMENT_MARKER_INVALID"]));
  });
  it("does not silently settle schedule rows after payroll ledger posting",()=>{
-  expect(diagnoseLoanSchedule(2,"500",entries,[{...rows[0],paidAt:null,paidVia:null},rows[1]]).issues).toEqual(expect.arrayContaining(["SCHEDULE_PAYMENT_TOTAL_MISMATCH","SCHEDULE_BALANCE_MISMATCH"]));
+  expect(diagnoseLoanSchedule(2,"500","ACTIVE",entries,[{...rows[0],paidAt:null,paidVia:null},rows[1]]).issues).toEqual(expect.arrayContaining(["SCHEDULE_PAYMENT_TOTAL_MISMATCH","SCHEDULE_BALANCE_MISMATCH"]));
  });
  it("rejects a ledger discrepancy even with a matching schedule",()=>{
-  expect(diagnoseLoanSchedule(2,"600",entries,rows).issues).toContain("LEDGER_REVIEW_REQUIRED");
+  expect(diagnoseLoanSchedule(2,"600","ACTIVE",entries,rows).issues).toContain("LEDGER_REVIEW_REQUIRED");
  });
  it("accepts a fully paid zero balance with matching markers",()=>{
-  expect(diagnoseLoanSchedule(2,"0",[...entries,e("MANUAL_PAYMENT","500")],[rows[0],{...rows[1],paidAt:new Date("2026-12-01"),paidVia:"MANUAL"}]).consistent).toBe(true);
+  expect(diagnoseLoanSchedule(2,"0","PAID",[...entries,e("MANUAL_PAYMENT","500")],[rows[0],{...rows[1],paidAt:new Date("2026-12-01"),paidVia:"MANUAL"}]).consistent).toBe(true);
  });
+});
+
+it("does not assume an active loan is paid or a draft loan is eligible",()=>{
+ const entries=[e("DISBURSEMENT","100"),e("MANUAL_PAYMENT","100")];
+ const schedule=[{seq:1,amount:"100",paidAt:new Date("2026-11-01"),paidVia:"MANUAL"}];
+ expect(diagnoseLoanSchedule(1,"0","ACTIVE",entries,schedule).issues).toContain("LEDGER_REVIEW_REQUIRED");
+ expect(diagnoseLoanSchedule(1,"0","DRAFT",entries,schedule).issues).toContain("SCHEDULE_STATUS_REVIEW");
 });

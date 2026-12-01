@@ -28,11 +28,10 @@ export function diagnoseLoan(balance:Money,status:string,entries:Entry[]){
 
 type ScheduleRow={seq:number;amount:Money;paidAt:Date|null;paidVia:string|null};
 /** Amount/marker diagnostic only; it cannot establish installment-to-receipt allocation. */
-export function diagnoseLoanSchedule(termMonths:number,balance:Money,entries:Entry[],schedule:ScheduleRow[]){
+export function diagnoseLoanSchedule(termMonths:number,balance:Money,status:string,entries:Entry[],schedule:ScheduleRow[]){
  const issues=new Set<string>();
- const ledger=diagnoseLoan(balance,"ACTIVE",entries);
- // Zero balance is valid for a paid loan; evaluate ledger with the corresponding state.
- const checked=ledger.recordedCents===0?diagnoseLoan(balance,"PAID",entries):ledger;
+ const checked=diagnoseLoan(balance,status,entries);
+ if(status!=="ACTIVE"&&status!=="PAID")issues.add("SCHEDULE_STATUS_REVIEW");
  if(!checked.balanced)issues.add("LEDGER_REVIEW_REQUIRED");
  if(!Number.isSafeInteger(termMonths)||termMonths<=0||schedule.length!==termMonths)issues.add("SCHEDULE_TERM_MISMATCH");
  if(!schedule.length)issues.add("SCHEDULE_MISSING");

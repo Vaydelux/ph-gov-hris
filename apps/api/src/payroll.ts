@@ -135,8 +135,13 @@ export class PayrollService implements OnModuleDestroy {
       const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, rulesUsed: true } });
       // The unique run ID makes numbers stable across retries and overlapping period labels.
       const existingSlips = await tx.payslip.findMany({ where: { payroll: { runId } }, select: { employeePayrollId: true } });
-      const seen = new Set(existingSlips.map(s => s.employeePayrollId));
-      const missing = lines.filter(line => !seen.has(line.id));
+      // An approved run cannot legitimately contain committed release artifacts:
+      // the state and artifacts are written atomically. Historical partial release
+      // evidence must be reconciled, never silently adopted.
+      const existingPostings = await tx.loanLedgerEntry.count({where:{refType:"PAYROLL_RUN",refId:runId}});
+      if(existingSlips.length || existingPostings)
+        throw new ConflictException({code:"RELEASE_ARTIFACT_REVIEW",message:"Unexpected existing release artifacts require reconciliation."});
+      const missing = lines;
       let slips = 0; let loanPosts = 0;
       for (let i = 0; i < missing.length; i += 200) {
         const batch = missing.slice(i, i + 200);
