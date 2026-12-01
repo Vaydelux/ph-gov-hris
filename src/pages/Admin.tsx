@@ -1,34 +1,41 @@
 import { Activity, Bell, Building2, CalendarDays, CheckCircle2, Database, Download, FileBarChart, Globe, KeyRound, Plus, ScrollText, Server, ShieldCheck, Trash2, Users, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import api from "../lib/api";
+import api, { getReportDownloadUrl, retryReportDelivery } from "../lib/api";
 import { config } from "../lib/config";
 import { downloadText, fmtDateMed, fmtDateTime, num, php, titleCase, todayISO } from "../lib/core";
 import type { ReportType, Role } from "../lib/contracts";
 import { roleMatrix } from "../server/rbac";
 import { resetDB } from "../server/db";
-import { useApi, useApp } from "../state/store";
+import { canSee, useApi, useApp } from "../state/store";
 import { Button, Card, ConfirmDialog, DataTable, Field, Input, InfoNote, KPI, Modal, PageHeader, Pager, ProgressBar, SearchInput, Select, SectionLabel, StatusChip, Tag, type Col } from "../components/ui";
 
 /* ================= REPORTS ================= */
 const REPORT_TYPES: Array<{ type: ReportType; label: string; desc: string }> = [
   { type: "DTR", label: "Daily Time Record", desc: "CS Form 48-style monthly DTR for one employee" },
-  { type: "ATTENDANCE_SUMMARY", label: "Attendance Summary", desc: "Presence, lates, undertime and OT per employee" },
-  { type: "PAYROLL_REGISTER", label: "Payroll Register", desc: "Full register of a payroll run (earnings & deductions)" },
+  { type: "ATTENDANCE_SUMMARY", label: "Attendance Summary", desc: "Recorded attendance status, days and minute totals by employee" },
+  { type: "PAYROLL_REGISTER", label: "Payroll Register", desc: "Released payroll totals and loan deductions by employee" },
   { type: "REMITTANCE", label: "Remittance Report", desc: "GSIS / PhilHealth / Pag-IBIG / WTax remittances" },
   { type: "EMPLOYEE_LIST", label: "Employee List", desc: "Master list with positions, SG-step and status" },
   { type: "LEAVE_REPORT", label: "Leave Report", desc: "All leave requests with approval stages" },
   { type: "LOAN_LEDGER", label: "Loan Ledger", desc: "Authoritative ledger for a single loan" },
 ];
 export function ReportsPage() {
-  const { toast } = useApp();
-  const [type, setType] = useState<ReportType>("PAYROLL_REGISTER");
+  const { user, toast } = useApp();
+  const [type, setType] = useState<ReportType>(config.isPreview ? "PAYROLL_REGISTER" : "EMPLOYEE_LIST");
+  const orgRole=user?.permissions?.includes("*") || user?.roleCodes?.some(role=>["SYSTEM_ADMIN","ADMINISTRATOR","HR_OFFICER","PAYROLL_OFFICER","ACCOUNTING"].includes(role));
+  const availableTypes=config.isPreview?REPORT_TYPES:REPORT_TYPES.filter(t=>
+    (t.type==="EMPLOYEE_LIST"&&canSee(user,"employees.read")&&(orgRole||user?.roleCodes?.includes("HIRING_MANAGER")))||
+    (t.type==="PAYROLL_REGISTER"&&canSee(user,"payroll.read"))||
+    (t.type==="ATTENDANCE_SUMMARY"&&canSee(user,"attendance.read")&&orgRole));
+  useEffect(()=>{if(!availableTypes.some(t=>t.type===type)&&availableTypes.length)setType(availableTypes[0].type);},[type,availableTypes.map(t=>t.type).join(",")]);
+  const [requesting, setRequesting] = useState(false);
   const [p1, setP1] = useState("");
   const [ym, setYm] = useState(todayISO().slice(0, 7));
   const reports = useApi(() => api.listReports(), []);
-  const runs = useApi(() => api.payrollOverview().then((o) => o.runs).catch(() => []), []);
-  const emps = useApi(() => api.listEmployees({ pageSize: 100 }).catch(() => ({ rows: [] as Array<{ id: string; lastName: string; firstName: string }> })), []);
-  const loans = useApi(() => api.listLoans({ pageSize: 50 }).catch(() => ({ rows: [] as Array<{ id: string; refNo: string }> })), []);
+  const runs = useApi(() => api.payrollOverview().then((o) => config.isPreview?o.runs:o.runs.filter(r=>r.status==="RELEASED")), [], { enabled: config.isPreview||canSee(user,"payroll.read") });
+  const emps = useApi(() => api.listEmployees({ pageSize: 100 }).catch(() => ({ rows: [] as Array<{ id: string; lastName: string; firstName: string }> })), [], { enabled: config.isPreview });
+  const loans = useApi(() => api.listLoans({ pageSize: 50 }).catch(() => ({ rows: [] as Array<{ id: string; refNo: string }> })), [], { enabled: config.isPreview });
 
   useEffect(() => {
     if (type === "PAYROLL_REGISTER" || type === "REMITTANCE") setP1(runs.data?.[0]?.id ?? "");
@@ -49,8 +56,11 @@ export function ReportsPage() {
     if (needsLoan) { params.loanId = p1; label = loans.data?.rows.find((l) => l.id === p1)?.refNo ?? p1; }
     if (needsYm && !needsEmp) { params.ym = ym; label = ym; }
     if ((needsRun || needsEmp || needsLoan) && !p1) { toast("Pick a parameter", "error"); return; }
-    try { await api.requestReport(type, params, label || "Full scope"); toast("Report queued", "info", "The worker will notify you when the file is ready."); reports.reload(); }
+    if (!availableTypes.some(t => t.type === type)) { toast("Report type is not available for your current access", "error"); return; }
+    setRequesting(true);
+    try { await api.requestReport(type, params, label || "Full scope"); toast("Report queued", "info", "The worker will notify you when the file is ready."); }
     catch (e) { toast(e instanceof Error ? e.message : "Failed", "error"); }
+    finally { setRequesting(false); reports.reload(); }
   };
   type RepRow = NonNullable<typeof reports.data>[number];
   const cols: Col<RepRow>[] = [
@@ -64,10 +74,26 @@ export function ReportsPage() {
       key: "act", label: "", align: "right",
       render: (x) => x.status === "DONE" && x.file ? (
         <Button size="sm" variant="subtle" icon={Download} onClick={async () => {
-          const f = await api.reportFile(x.file!.id);
-          downloadText(f.name, f.content, f.mime);
-        }}>Download</Button>
-      ) : x.status === "FAILED" ? <Tag tone="red">Retry available</Tag> : null,
+          try {
+            if (config.isPreview) {
+              const f = await api.reportFile(x.file!.id);
+              downloadText(f.name, f.content, f.mime);
+            } else {
+              const url = await getReportDownloadUrl(x.file!.id);
+              // Do not attach API bearer tokens or persist signed URLs.
+              const link = document.createElement("a");
+              link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.referrerPolicy = "no-referrer";
+              document.body.appendChild(link); link.click(); link.remove();
+            }
+          } catch (e) { toast(e instanceof Error ? e.message : "Download failed", "error"); }
+        }}>{config.isPreview ? "Download" : "Open file"}</Button>
+      ) : !config.isPreview && x.status === "QUEUED" ? (
+        <Button size="sm" variant="subtle" onClick={async () => {
+          try { await retryReportDelivery(x.id); toast("Delivery requested", "info"); }
+          catch (e) { toast(e instanceof Error ? e.message : "Delivery unavailable", "error"); }
+          finally { reports.reload(); }
+        }}>Retry delivery</Button>
+      ) : x.status === "FAILED" ? <Tag tone="red">Review required</Tag> : null,
     },
   ];
   return (
@@ -79,7 +105,7 @@ export function ReportsPage() {
           <div className="space-y-3.5">
             <Field label="Report type" required>
               <Select value={type} onChange={(e) => setType(e.target.value as ReportType)}>
-                {REPORT_TYPES.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
+                {availableTypes.map((t) => <option key={t.type} value={t.type}>{t.label}</option>)}
               </Select>
             </Field>
             <p className="rounded-md bg-ink-50 px-3 py-2 text-[11.5px] text-ink-500">{REPORT_TYPES.find((t) => t.type === type)?.desc}</p>
@@ -108,7 +134,8 @@ export function ReportsPage() {
               </Field>
             )}
             {needsYm && <Field label="Month" required><Input type="month" value={ym} onChange={(e) => setYm(e.target.value)} /></Field>}
-            <Button className="w-full" onClick={request}>Queue report</Button>
+            <Button className="w-full" onClick={request} loading={requesting} disabled={!availableTypes.length}>Queue report</Button>
+            {!config.isPreview && <InfoNote>Employee and attendance exports require organization-wide access. Registers use released historical snapshots; attendance summaries count recorded days only. Payslip PDFs can be requested from a payroll run.</InfoNote>}
             <InfoNote>Production pipeline: Puppeteer (PDF) + ExcelJS (XLSX) in the worker, private Supabase Storage, expiring signed-URL downloads.</InfoNote>
           </div>
         </Card>
@@ -126,14 +153,15 @@ export function ReportsPage() {
 
 /* ================= NOTIFICATIONS ================= */
 export function NotificationsPage() {
+  const { toast } = useApp();
   const r = useApi(() => api.myNotifications(), []);
   return (
     <div>
       <PageHeader title="Notifications" sub="In-system notifications for leave, payroll, loans, recruitment and reports."
-        actions={<Button variant="outline" onClick={async () => { await api.markAllRead(); r.reload(); }}>Mark all read</Button>} />
+        actions={<Button variant="outline" onClick={async () => { try { await api.markAllRead(); r.reload(); } catch (e) { toast(e instanceof Error ? e.message : "Unable to acknowledge notifications", "error"); } }}>Mark all read</Button>} />
       <Card pad={false} className="anim-fade-up max-w-3xl">
         {(r.data ?? []).map((n) => (
-          <button key={n.id} onClick={async () => { await api.markRead(n.id); r.reload(); }}
+          <button key={n.id} onClick={async () => { try { await api.markRead(n.id); r.reload(); } catch (e) { toast(e instanceof Error ? e.message : "Unable to acknowledge notification", "error"); } }}
             className={`flex w-full items-start gap-3 border-b border-ink-100 px-5 py-4 text-left transition-colors last:border-0 hover:bg-royal-50/50 ${!n.read ? "bg-royal-50/40" : ""}`}>
             <span className={`mt-0.5 rounded-md p-2 ${n.read ? "bg-ink-100 text-ink-400" : "bg-royal-100 text-royal-600"}`}><Bell size={15} /></span>
             <span className="min-w-0 flex-1">
@@ -144,7 +172,8 @@ export function NotificationsPage() {
             {!n.read && <span className="mt-2 size-2 shrink-0 rounded-full bg-royal-500" />}
           </button>
         ))}
-        {(r.data ?? []).length === 0 && !r.loading && <p className="px-5 py-12 text-center text-sm text-ink-400">No notifications.</p>}
+        {r.error && <div className="p-4 text-sm text-red-600">{r.error} <Button onClick={r.reload} size="sm" variant="outline">Retry</Button></div>}
+        {(r.data ?? []).length === 0 && !r.loading && !r.error && <p className="px-5 py-12 text-center text-sm text-ink-400">No notifications.</p>}
       </Card>
     </div>
   );
@@ -167,15 +196,15 @@ export function AuditPage() {
         <span className="flex flex-wrap gap-1.5">
           {x.before && Object.entries(x.before).slice(0, 2).map(([k, v]) => <Tag key={k} tone="red">{k}: {String(v)}</Tag>)}
           {x.after && Object.entries(x.after).slice(0, 2).map(([k, v]) => <Tag key={k} tone="green">{k}: {String(v)}</Tag>)}
-          {!x.before && !x.after && <span className="text-[11.5px] text-ink-300">—</span>}
+          {!x.before && !x.after && <span className="text-[11.5px] text-ink-400">{config.isPreview ? "—" : "Metadata only"}</span>}
         </span>
       ),
     },
   ];
   return (
     <div>
-      <PageHeader title="Audit Trail" sub="Append-only. Every critical action records actor, action, entity, before/after, and a correlation id." />
-      <InfoNote tone="amber">Audit entries are append-oriented and protected from modification; production deployments enforce this at the database layer.</InfoNote>
+      <PageHeader title="Audit Trail" sub={config.isPreview ? "Preview audit events and change details." : "Read-only audit metadata: actor, action, entity, timestamp and request identifier."} />
+      <InfoNote tone="amber">{config.isPreview ? "Preview audit entries are fictional." : "Raw before/after payloads are withheld. Database-level tamper resistance requires separate deployment qualification."}</InfoNote>
       <Card pad={false} className="anim-fade-up mt-4">
         <div className="flex flex-wrap items-center gap-2.5 border-b border-ink-100 px-4 py-3">
           <SearchInput value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Search actor, action, entity…" className="w-72" />

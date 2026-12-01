@@ -18,8 +18,8 @@ export type Permission =
   | "reports.view" | "audit.view" | "users.manage" | "roles.manage" | "settings.manage";
 
 export interface UserProfile {
-  id: string; email: string; password: string; // password is PREVIEW-ONLY (Supabase Auth owns identity in production)
-  fullName: string; role: Role; employeeId?: string; active: boolean; lastLoginAt?: string;
+  id: string; email: string; password?: string; // password is PREVIEW-ONLY (Supabase Auth owns identity in production)
+  fullName: string; role: Role; employeeId?: string; active: boolean; lastLoginAt?: string; permissions?: string[]; roleCodes?: string[];
 }
 export interface Session { userId: string; issuedAt: number; expiresAt: number; }
 

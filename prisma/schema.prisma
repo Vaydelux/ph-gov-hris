@@ -9,6 +9,14 @@
 
 generator client {
   provider = "prisma-client-js"
+  // Canonical API client generated from the shared root schema.
+  output   = "../apps/api/node_modules/.prisma/client"
+}
+
+generator workerClient {
+  provider = "prisma-client-js"
+  // Worker uses the same schema and version, but its own package-local runtime.
+  output   = "../apps/worker/node_modules/.prisma/client"
 }
 
 datasource db {
@@ -17,38 +25,146 @@ datasource db {
   directUrl = env("DIRECT_URL") // Supabase pooler requires direct URL for migrations
 }
 
-/* ================= enums ================= */
-enum Role { SYSTEM_ADMIN ADMINISTRATOR HR_OFFICER PAYROLL_OFFICER ACCOUNTING SUPERVISOR DEPARTMENT_HEAD EMPLOYEE HIRING_MANAGER APPLICANT }
-enum AppointmentType { PERMANENT CASUAL JOB_ORDER COS }
-enum EmployeeStatus { ACTIVE SEPARATED ON_LEAVE }
-enum AttendanceStatus { ON_TIME LATE UNDERTIME LATE_AND_UNDERTIME ABSENT ON_LEAVE HOLIDAY REST_DAY OFFICIAL_BUSINESS INCOMPLETE }
-enum AdjustmentStatus { PENDING APPROVED REJECTED }
-enum AdjustmentKind { CLOCK_IN CLOCK_OUT FULL_DAY STATUS }
-enum LeaveStatus { PENDING_SUPERVISOR PENDING_HR APPROVED REJECTED CANCELLED }
-enum LedgerType { CREDIT DEBIT ADJUSTMENT REVERSAL EXPIRY }
-enum SchemeCode { GSIS PHILHEALTH PAGIBIG WTAX }
-enum LoanStatus { DRAFT SUBMITTED UNDER_REVIEW APPROVED ACTIVE PAID REJECTED CANCELLED }
-enum LoanLedgerType { DISBURSEMENT PAYROLL_PAYMENT MANUAL_PAYMENT ADJUSTMENT REVERSAL }
-enum PayrollRunStatus { DRAFT QUEUED COMPUTING COMPUTED FOR_VERIFICATION VERIFIED FOR_APPROVAL APPROVED RELEASED FAILED CANCELLED }
-enum CandidateStatus { NEW UNDER_REVIEW SHORTLISTED INTERVIEW_SCHEDULED INTERVIEWED FOR_FINAL_REVIEW HIRED REJECTED WITHDRAWN }
-enum JobStatus { DRAFT OPEN CLOSED }
-enum ReportStatus { QUEUED PROCESSING DONE FAILED }
-enum HolidayType { REGULAR SPECIAL }
-enum NotificationType { LEAVE ATTENDANCE PAYROLL LOAN RECRUITMENT REPORT SYSTEM }
-enum TimeLogSource { BIOMETRIC MANUAL }
+// ================= enums =================
 
-/* ================= identity & authorization =================
-   Supabase Auth owns identity (auth.users). UserProfile mirrors the id and
-   carries app-side role assignments. Roles/permissions live in THIS database
-   and are resolved server-side — never from browser-supplied claims. */
+enum AppointmentType {
+  PERMANENT
+  CASUAL
+  JOB_ORDER
+  COS
+}
+enum EmployeeStatus {
+  ACTIVE
+  SEPARATED
+  ON_LEAVE
+}
+enum AttendanceStatus {
+  ON_TIME
+  LATE
+  UNDERTIME
+  LATE_AND_UNDERTIME
+  ABSENT
+  ON_LEAVE
+  HOLIDAY
+  REST_DAY
+  OFFICIAL_BUSINESS
+  INCOMPLETE
+}
+enum AdjustmentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum AdjustmentKind {
+  CLOCK_IN
+  CLOCK_OUT
+  FULL_DAY
+  STATUS
+}
+enum LeaveStatus {
+  PENDING_SUPERVISOR
+  PENDING_HR
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+enum LedgerType {
+  CREDIT
+  DEBIT
+  ADJUSTMENT
+  REVERSAL
+  EXPIRY
+}
+enum SchemeCode {
+  GSIS
+  PHILHEALTH
+  PAGIBIG
+  WTAX
+}
+enum LoanStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  ACTIVE
+  PAID
+  REJECTED
+  CANCELLED
+}
+enum LoanLedgerType {
+  DISBURSEMENT
+  PAYROLL_PAYMENT
+  MANUAL_PAYMENT
+  ADJUSTMENT
+  REVERSAL
+}
+enum PayrollRunStatus {
+  DRAFT
+  QUEUED
+  COMPUTING
+  COMPUTED
+  FOR_VERIFICATION
+  VERIFIED
+  FOR_APPROVAL
+  APPROVED
+  RELEASED
+  FAILED
+  CANCELLED
+}
+enum CandidateStatus {
+  NEW
+  UNDER_REVIEW
+  SHORTLISTED
+  INTERVIEW_SCHEDULED
+  INTERVIEWED
+  FOR_FINAL_REVIEW
+  HIRED
+  REJECTED
+  WITHDRAWN
+}
+enum JobStatus {
+  DRAFT
+  OPEN
+  CLOSED
+}
+enum ReportStatus {
+  QUEUED
+  PROCESSING
+  DONE
+  FAILED
+}
+enum HolidayType {
+  REGULAR
+  SPECIAL
+}
+enum NotificationType {
+  LEAVE
+  ATTENDANCE
+  PAYROLL
+  LOAN
+  RECRUITMENT
+  REPORT
+  SYSTEM
+}
+enum TimeLogSource {
+  BIOMETRIC
+  MANUAL
+}
+
+// ================= identity & authorization =================
+// Supabase Auth owns identity (auth.users). UserProfile mirrors the id and
+// carries app-side role assignments. Roles/permissions live in THIS database
+// and are resolved server-side — never from browser-supplied claims.
 model UserProfile {
   id          String    @id @db.Uuid // == supabase auth.users.id
   email       String    @unique
   fullName    String
   active      Boolean   @default(true)
-  employeeId  String?   @unique
-  employee    Employee? @relation(fields: [employeeId], references: [id])
-  roles       UserRole[]
+  tokensValidAfter DateTime? // HRIS access-token cutoff; provider refresh revocation is separate
+  employeeId   String?   @unique @db.Uuid
+  employee     Employee? @relation("ProfileEmployee", fields: [employeeId], references: [id])
+  employeeUser Employee? @relation("EmployeeUser")
+  roles        UserRole[]
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 }
@@ -62,7 +178,7 @@ model Permission {
 
 model Role {
   id          String           @id @default(uuid()) @db.Uuid
-  code        Role             @unique
+  code        String           @unique
   description String
   users       UserRole[]
   rolePerms   RolePermission[]
@@ -86,7 +202,7 @@ model UserRole {
   @@unique([userId, roleId])
 }
 
-/* ================= organization ================= */
+// ================= organization =================
 model Agency {
   id      String   @id @default(uuid()) @db.Uuid
   code    String   @unique
@@ -143,12 +259,13 @@ model Position {
   employees    Employee[]
 }
 
-/* ================= employees ================= */
+// ================= employees =================
 model Employee {
   id              String           @id @default(uuid()) @db.Uuid
   employeeNo      String           @unique
-  userId          String?          @unique
-  user            UserProfile?     @relation(fields: [userId], references: [id])
+  userId          String?          @unique @db.Uuid
+  user            UserProfile?     @relation("EmployeeUser", fields: [userId], references: [id])
+  linkedProfile   UserProfile?     @relation("ProfileEmployee")
   firstName       String
   middleName      String?
   lastName        String
@@ -242,7 +359,7 @@ model EmployeeCompensation {
   @@index([employeeId, effectiveFrom])
 }
 
-/* ================= schedules & holidays ================= */
+// ================= schedules & holidays =================
 model WorkSchedule {
   id     String  @id @default(uuid()) @db.Uuid
   name   String
@@ -270,6 +387,7 @@ model EmployeeScheduleAssignment {
   to         DateTime? @db.Date
   employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   shift      Shift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  @@index([employeeId, from, to])
 }
 
 model Holiday {
@@ -279,9 +397,9 @@ model Holiday {
   type HolidayType
 }
 
-/* ================= attendance & biometrics =================
-   RawTimeLog is append-only evidence; corrections create
-   AttendanceAdjustment rows, never rewrites. */
+// ================= attendance & biometrics =================
+// RawTimeLog is append-only evidence; corrections create
+// AttendanceAdjustment rows, never rewrites.
 model BiometricDevice {
   id          String           @id @default(uuid()) @db.Uuid
   name        String
@@ -376,7 +494,7 @@ model OvertimeRecord {
   createdAt   DateTime @default(now())
 }
 
-/* ================= leave ================= */
+// ================= leave =================
 model LeaveType {
   id          String              @id @default(uuid()) @db.Uuid
   code        String              @unique
@@ -397,6 +515,7 @@ model LeavePolicy {
   annualDays    Int
   effectiveFrom DateTime  @db.Date
   leaveType     LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Cascade)
+  @@index([leaveTypeId, effectiveFrom])
 }
 
 model LeaveLedgerEntry {
@@ -413,6 +532,7 @@ model LeaveLedgerEntry {
   employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Restrict)
   @@index([employeeId, leaveTypeId, at])
+  @@index([refId])
 }
 
 model LeaveRequest {
@@ -442,9 +562,10 @@ model LeaveApproval {
   note      String?
   at        DateTime    @default(now())
   request   LeaveRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  @@index([requestId,stage])
 }
 
-/* ================= payroll ================= */
+// ================= payroll =================
 model SalarySchedule {
   id            String         @id @default(uuid()) @db.Uuid
   name          String
@@ -480,6 +601,7 @@ model PayrollPeriod {
   cutoff  DateTime      @db.Date
   closed  Boolean       @default(false)
   runs    PayrollRun[]
+  @@index([from,to])
 }
 
 model PayrollRun {
@@ -491,6 +613,7 @@ model PayrollRun {
   stage           String?
   log             String[]
   employeeCount   Int               @default(0)
+  policyEvidence  Json?             // immutable calculation input evidence; historical runs may lack it
   gross           Decimal           @default(0) @db.Decimal(17, 2)
   deductions      Decimal           @default(0) @db.Decimal(17, 2)
   net             Decimal           @default(0) @db.Decimal(17, 2)
@@ -586,11 +709,11 @@ model BankExport {
   run       PayrollRun @relation(fields: [runId], references: [id], onDelete: Restrict)
 }
 
-/* ================= government deductions =================
-   Rules are effective-dated and immutable; a payroll run stores the resolved
-   version ids in EmployeePayroll.rulesUsed so history reproduces exactly.
-   DEMO seed tables must be flagged demo=true and replaced with legally
-   verified configuration before real payroll. */
+// ================= government deductions =================
+// Rules are effective-dated and immutable; a payroll run stores the resolved
+// version ids in EmployeePayroll.rulesUsed so history reproduces exactly.
+// DEMO seed tables must be flagged demo=true and replaced with legally
+// verified configuration before real payroll.
 model GovernmentContributionScheme {
   id          String                       @id @default(uuid()) @db.Uuid
   code        SchemeCode                   @unique
@@ -625,7 +748,7 @@ model TaxBracket {
   @@index([ruleId, fromAmt])
 }
 
-/* ================= allowances ================= */
+// ================= allowances =================
 model AllowanceType {
   id       String              @id @default(uuid()) @db.Uuid
   code     String              @unique
@@ -651,7 +774,7 @@ model EmployeeAllowance {
   @@index([employeeId, active])
 }
 
-/* ================= loans ================= */
+// ================= loans =================
 model LoanType {
   id           String         @id @default(uuid()) @db.Uuid
   code         String         @unique
@@ -679,6 +802,7 @@ model EmployeeLoan {
   loanType        LoanType              @relation(fields: [loanTypeId], references: [id], onDelete: Restrict)
   ledger          LoanLedgerEntry[]
   schedule        LoanPaymentSchedule[]
+  receipts        LoanReceipt[]
   @@index([employeeId, status])
 }
 
@@ -693,8 +817,10 @@ model LoanLedgerEntry {
   actorId   String
   at        DateTime     @default(now())
   loan      EmployeeLoan @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  receipt   LoanReceipt?
   @@unique([loanId, refType, refId]) // one payroll deduction per run per loan — retries can never double-post
   @@index([loanId, at])
+  @@index([refType, refId])
 }
 
 model LoanPaymentSchedule {
@@ -705,10 +831,26 @@ model LoanPaymentSchedule {
   paidAt   DateTime?
   paidVia  String?
   loan     EmployeeLoan @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  receipt  LoanReceipt?
   @@unique([loanId, seq])
 }
 
-/* ================= recruitment ================= */
+// Exact one-installment receipt allocation; no inferred historical allocations.
+model LoanReceipt {
+  id String @id @db.Uuid
+  loanId String @db.Uuid
+  ledgerId String @unique @db.Uuid
+  scheduleId String @unique @db.Uuid
+  amount Decimal @db.Decimal(15,2)
+  actorId String @db.Uuid
+  postedAt DateTime @default(now())
+  loan EmployeeLoan @relation(fields:[loanId],references:[id],onDelete:Restrict)
+  ledger LoanLedgerEntry @relation(fields:[ledgerId],references:[id],onDelete:Restrict)
+  schedule LoanPaymentSchedule @relation(fields:[scheduleId],references:[id],onDelete:Restrict)
+  @@index([loanId])
+}
+
+// ================= recruitment =================
 model JobPosting {
   id             String        @id @default(uuid()) @db.Uuid
   slug           String        @unique
@@ -818,7 +960,7 @@ model InterviewParticipant {
   @@unique([interviewId, userId])
 }
 
-/* ================= supporting ================= */
+// ================= supporting =================
 model Notification {
   id         String           @id @default(uuid()) @db.Uuid
   userId     String?          @db.Uuid

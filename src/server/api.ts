@@ -1162,8 +1162,8 @@ export async function unreadCount() {
   return getDB().notifications.filter((n) => n.userId === u.id && !n.read).length;
 }
 export async function markRead(id: string) {
-  requireUser();
-  mutate((d) => { const n = d.notifications.find((x) => x.id === id); if (n) n.read = true; });
+  const u = requireUser();
+  mutate((d) => { const n = d.notifications.find((x) => x.id === id && x.userId === u.id); if (!n) throw new ApiError("NOT_FOUND", "Notification not found."); n.read = true; });
 }
 export async function markAllRead() {
   const u = requireUser();

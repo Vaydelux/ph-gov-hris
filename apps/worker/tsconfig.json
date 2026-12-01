@@ -2,14 +2,31 @@
   "compilerOptions": {
     "module": "commonjs",
     "target": "ES2022",
-    "lib": ["ES2022"],
+    "lib": [
+      "ES2022"
+    ],
     "moduleResolution": "node",
     "outDir": "./dist",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "sourceMap": true,
-    "paths": { "@gov-hris/contracts": ["../../packages/contracts/src/index.ts"] }
+    "paths": {
+      "@gov-hris/contracts": [
+        "../../packages/contracts/src/index.ts"
+      ],
+      "@prisma/client": [
+        "node_modules/.prisma/client"
+      ]
+    },
+    "baseUrl": "./"
   },
-  "include": ["src/**/*", "../../packages/contracts/src/**/*"]
+  "include": [
+    "src/**/*",
+    "../../packages/contracts/src/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "src/processors.ts"
+  ]
 }

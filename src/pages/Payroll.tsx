@@ -1,7 +1,8 @@
 import { BadgeCheck, Banknote, CalendarDays, CheckCircle2, Download, FileText, Landmark, Lock, PlayCircle, Printer, TrendingUp, Wallet, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import api from "../lib/api";
+import api, { fetchPayrollReconciliation } from "../lib/api";
+import { config } from "../lib/config";
 import { downloadText, fmtDateMed, fmtDateTime, num, php } from "../lib/core";
 import type { EmployeePayroll, PayrollRunStatus } from "../lib/contracts";
 import { canSee, useApi, useApp } from "../state/store";
@@ -24,6 +25,7 @@ export function PayrollPage() {
     } catch (e) { toast(e instanceof Error ? e.message : "Failed to queue payroll", "error"); }
     finally { setGenerating(false); r.reload(); }
   };
+  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>;
   if (r.loading || !r.data) return <div><div className="skeleton mb-6 h-10 w-64" /><div className="grid gap-4 lg:grid-cols-3">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton h-40" />)}</div></div>;
   return (
     <div>
@@ -98,7 +100,9 @@ export function PayrollRunPage() {
   const [slip, setSlip] = useState<EmployeePayroll | null>(null);
   const r = useApi(() => api.getRun(id!), [id]);
   const [acting, setActing] = useState("");
+  const [reporting,setReporting] = useState("");
   const run = r.data?.run;
+  const diagnostic = useApi(() => fetchPayrollReconciliation(id!), [id, run?.status], { enabled: !config.isPreview && !!id && !!run });
 
   useEffect(() => {
     if (run && ["QUEUED", "COMPUTING"].includes(run.status)) {
@@ -117,15 +121,15 @@ export function PayrollRunPage() {
     try {
       const res = await api.bankFile(id!);
       downloadText(res.filename, res.csv);
-      toast("Bank file exported", "success", "Boundary export — the bank API integration plugs in here.");
+      toast(config.isPreview ? "Preview bank file exported" : "Reconciliation CSV exported", "success", "Not an authorized bank disbursement instruction.");
     } catch (e) { toast(e instanceof Error ? e.message : "Export failed", "error"); }
   };
 
   const stageIdx = run ? FLOW.indexOf(run.status) : -1;
   const rows = useMemo(() => (r.data?.rows ?? []).filter((x) => `${x.snapshot.fullName} ${x.snapshot.employeeNo} ${x.snapshot.position}`.toLowerCase().includes(q.toLowerCase())), [r.data, q]);
 
+  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>;
   if (r.loading || !r.data || !run) return <div><div className="skeleton mb-6 h-10 w-80" /><div className="skeleton h-72 w-full" /></div>;
-  if (r.error) return <Card><p className="text-sm text-red-600">{r.error}</p></Card>;
 
   return (
     <div>
@@ -135,6 +139,7 @@ export function PayrollRunPage() {
         actions={<Button variant="outline" onClick={() => nav("/payroll")}>All runs</Button>}
       />
 
+      {!config.isPreview && <Card className="mb-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><SectionLabel>Payroll reconciliation</SectionLabel><p className="text-sm text-ink-500">{diagnostic.error ? diagnostic.error : diagnostic.loading ? "Checking individual amounts, snapshots and release totals…" : !diagnostic.data?.evaluated ? "Not yet eligible for evaluation." : diagnostic.data.balanced ? "Payroll reconciliation checks passed." : "Discrepancies require review."}</p></div><Button variant="outline" onClick={diagnostic.reload}>Refresh checks</Button></div>{diagnostic.data?.discrepancies.length ? <div className="mt-3 flex flex-wrap gap-2">{diagnostic.data.discrepancies.map(code=><Tag key={code} tone="red">{code}</Tag>)}</div> : null}<p className="mt-2 text-xs text-ink-400">Read-only individual and aggregate checks, not authorization to disburse.</p></Card>}
       {["QUEUED", "COMPUTING"].includes(run.status) && (
         <Card className="anim-fade-up mb-4 border-royal-300/70">
           <div className="flex items-center justify-between">
@@ -165,8 +170,8 @@ export function PayrollRunPage() {
             {canSee(user, "payroll.verify") && run.status === "COMPUTED" && <Button loading={acting === "Verification"} onClick={() => act("Verification", () => api.verifyRun(id!))} icon={BadgeCheck}>Verify totals</Button>}
             {canSee(user, "payroll.approve") && run.status === "VERIFIED" && <Button loading={acting === "Approval"} onClick={() => act("Approval", () => api.approveRun(id!))} icon={Landmark}>Approve run</Button>}
             {canSee(user, "payroll.release") && run.status === "APPROVED" && <Button variant="gold" loading={acting === "Release"} onClick={() => act("Release", () => api.releaseRun(id!))} icon={Banknote}>Release payroll</Button>}
-            {canSee(user, "payroll.generate") && ["DRAFT", "QUEUED", "COMPUTING", "COMPUTED"].includes(run.status) && <Button variant="outline" loading={acting === "Cancel"} onClick={() => act("Cancel", () => api.cancelRun(id!))} icon={XCircle}>Cancel run</Button>}
-            {canSee(user, "payroll.export") && run.status === "RELEASED" && <Button variant="navy" onClick={bank} icon={Download}>Bank file</Button>}
+            {config.isPreview && canSee(user, "payroll.generate") && ["DRAFT", "QUEUED", "COMPUTING", "COMPUTED"].includes(run.status) && <Button variant="outline" loading={acting === "Cancel"} onClick={() => act("Cancel", () => api.cancelRun(id!))} icon={XCircle}>Cancel run</Button>}
+            {canSee(user, "payroll.export") && run.status === "RELEASED" && <Button variant="navy" onClick={bank} icon={Download}>{config.isPreview ? "Bank file" : "Reconciliation CSV"}</Button>}
           </div>
         </div>
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-ink-100 pt-3 text-[11.5px] text-ink-400">
@@ -213,7 +218,7 @@ export function PayrollRunPage() {
                   <td className="tabular px-3 py-2.5 text-right text-red-600/70">{x.loanCents ? php(x.loanCents) : "—"}</td>
                   <td className="tabular px-3 py-2.5 text-right font-bold text-navy-900">{php(x.netCents)}</td>
                   <td className="px-3 py-2.5 text-right">
-                    {run.status === "RELEASED" && <Button size="sm" variant="subtle" icon={FileText} onClick={() => setSlip(x)}>Payslip</Button>}
+                    {run.status === "RELEASED" && <div className="flex justify-end gap-2"><Button size="sm" variant="subtle" icon={FileText} onClick={() => setSlip(x)}>Payslip</Button>{!config.isPreview && canSee(user,"reports.view") && <Button size="sm" variant="outline" loading={reporting===x.id} disabled={!!reporting} onClick={async()=>{setReporting(x.id);try{await api.requestReport("PAYSLIP",{employeePayrollId:x.id},run.periodLabel);toast("PDF queued","info","Check Report Center for the completed file.");}catch(e){toast(e instanceof Error?e.message:"Unable to queue PDF","error");}finally{setReporting("");}}}>Queue PDF</Button>}</div>}
                   </td>
                 </tr>
               ))}
@@ -229,7 +234,7 @@ export function PayrollRunPage() {
             {([["GSIS", r.data.rulesUsed.gsis], ["PhilHealth", r.data.rulesUsed.philhealth], ["Pag-IBIG", r.data.rulesUsed.pagibig], ["Withholding tax", r.data.rulesUsed.wtax]] as const).map(([k, rule]) => (
               <div key={k} className="flex items-center justify-between gap-2 rounded-md border border-ink-100 px-3 py-2">
                 <span className="font-semibold text-navy-900">{k}</span>
-                <span className="flex items-center gap-1.5 text-right text-[11.5px] text-ink-400">effective {rule?.effectiveFrom}{rule?.demo && <Tag tone="amber">DEMO</Tag>}</span>
+                <span className="flex items-center gap-1.5 text-right text-[11.5px] text-ink-400">{rule ? `effective ${rule.effectiveFrom}` : "Not resolved in snapshot"}{rule?.demo && <Tag tone="amber">DEMO</Tag>}</span>
               </div>
             ))}
           </div>
@@ -308,11 +313,12 @@ export function PayslipModal({ ep, periodLabel, number, onClose }: { ep: Employe
 
 /* ================= employee payslip list ================= */
 export function MyPayslipsPage() {
-  const r = useApi(() => api.myPayslips().catch(() => []), []);
+  const r = useApi(() => api.myPayslips(), []);
   const [slip, setSlip] = useState<{ ep: EmployeePayroll; periodLabel: string; number: string } | null>(null);
   return (
     <div>
       <PageHeader title="My Payslips" sub="Every released payslip, reproducible from its payroll snapshot." />
+      {r.error && <Card><p className="text-sm text-red-600">{r.error}</p><Button variant="outline" onClick={r.reload}>Retry</Button></Card>}
       {r.loading && <div className="skeleton h-40 w-full" />}
       {r.data && (
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">

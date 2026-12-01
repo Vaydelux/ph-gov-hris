@@ -5,6 +5,13 @@ import { CorrelationMiddleware, PrismaService } from "./platform";
 import { PayrollController, PayrollService } from "./payroll";
 import { ReportsController } from "./reports";
 import { HealthController } from "./health";
+import { SessionController } from "./session";
+import { NotificationsController } from "./notifications";
+import { DirectoryController } from "./directory";
+import { AuditController } from "./audit";
+import { WorkforceController } from "./workforce";
+import { WorkforceReviewController } from "./workforce-review";
+import { OperationsController } from "./operations";
 
 /**
  * Global guards: every route requires a verified Supabase JWT, then capability
@@ -13,7 +20,7 @@ import { HealthController } from "./health";
  * are authoritative (per architecture decision).
  */
 @Module({
-  controllers: [HealthController, PayrollController, ReportsController],
+  controllers: [HealthController, PayrollController, ReportsController, SessionController, NotificationsController, DirectoryController, AuditController, WorkforceController, WorkforceReviewController, OperationsController],
   providers: [
     PrismaService,
     PayrollService,

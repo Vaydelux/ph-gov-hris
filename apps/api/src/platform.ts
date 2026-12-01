@@ -3,7 +3,7 @@
  * correlation-id middleware, structured audit helper.
  */
 import { Injectable, OnModuleDestroy, OnModuleInit, type NestMiddleware } from "@nestjs/common";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
@@ -42,7 +42,8 @@ declare module "express" {
 /** Every request gets a correlation id that flows through logs + audit + API errors. */
 export class CorrelationMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction) {
-    req.correlationId = (req.headers["x-correlation-id"] as string) ?? randomUUID();
+    const supplied=req.headers["x-correlation-id"];
+    req.correlationId=typeof supplied==="string"&&/^[A-Za-z0-9_-]{1,80}$/.test(supplied)?supplied:randomUUID();
     res.setHeader("x-correlation-id", req.correlationId);
     next();
   }
@@ -50,11 +51,11 @@ export class CorrelationMiddleware implements NestMiddleware {
 
 export interface AuditInput {
   actorId: string; actorName: string; action: string; entity: string; entityId: string;
-  before?: Record<string, unknown> | null; after?: Record<string, unknown> | null; requestId: string;
+  before?: Prisma.InputJsonValue | null; after?: Prisma.InputJsonValue | null; requestId: string;
 }
 
 /** Append-only audit write. Never logs tokens, passwords, or full payroll payloads. */
-export async function writeAudit(prisma: PrismaClient, a: AuditInput) {
+export async function writeAudit(prisma: Pick<PrismaClient, "auditLog">, a: AuditInput) {
   await prisma.auditLog.create({ data: { ...a, before: a.before ?? undefined, after: a.after ?? undefined } });
 }
 

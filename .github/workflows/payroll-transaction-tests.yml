@@ -1,0 +1,514 @@
+name: Payroll transaction integrity
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "package.json"
+      - "tsconfig.json"
+      - "apps/api/src/**"
+      - "apps/api/package.json"
+      - "apps/api/tsconfig.json"
+      - "apps/worker/**"
+      - "packages/contracts/**"
+      - "packages/payroll-processing/**"
+      - "packages/report-processing/**"
+      - "scripts/link-prisma-runtime.cjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "scripts/hris-browser-smoke.cjs"
+      - "docs/PAYROLL_RELEASE_PREFLIGHT.md"
+      - "prisma/schema.prisma"
+      - "scripts/qualification/**"
+      - ".github/workflows/payroll-transaction-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: payroll-transaction-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: Payroll transaction tests and API typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - name: Install workspace dependencies
+        run: pnpm install --no-frozen-lockfile
+      - name: Validate shared Prisma schema
+        run: pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+      - name: Generate Prisma client
+        run: pnpm --filter @gov-hris/api db:generate
+      - name: Run API unit tests
+        run: pnpm --filter @gov-hris/api test
+      - name: Typecheck API
+        run: pnpm --filter @gov-hris/api typecheck
+      - name: Typecheck worker against the same generated schema
+        run: pnpm --filter @gov-hris/worker typecheck
+      - name: Build API artifact
+        run: pnpm --filter @gov-hris/api build
+      - name: Build worker artifact
+        run: pnpm --filter @gov-hris/worker build
+
+  postgres:
+    name: Disposable PostgreSQL and Redis integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Exercise actual service with PostgreSQL
+        run: pnpm --filter @gov-hris/api exec vitest run src/payroll.postgres.test.ts
+
+  scale:
+    name: Synthetic payroll scale (${{ matrix.employees }} employees; ${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        employees: [100, 500, 1000, 2500, 5000, 10000]
+        profile: [uniform]
+        include:
+          - employees: 1000
+            profile: mixed
+          - employees: 10000
+            profile: mixed
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_SCALE_SIZE: "${{ matrix.employees }}"
+      HRIS_SCALE_MIXED: "${{ matrix.profile == 'mixed' && '1' || '0' }}"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @gov-hris/api db:generate
+      - name: Initialize isolated synthetic database
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Measure real computation and check snapshot invariants
+        run: pnpm --filter @gov-hris/api exec vitest run src/payroll.scale.test.ts
+
+  web:
+    name: Browser transport and Vite build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VITE_APP_MODE: preview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Browser TypeScript contract check
+        run: pnpm -w typecheck
+      - name: Preview browser build
+        run: pnpm -w build
+      - name: Production transport build without credentials
+        env:
+          VITE_APP_MODE: production
+          VITE_API_URL: https://api.example.test/api/v1
+        run: pnpm -w build
+
+  http:
+    name: Authenticated HTTP and private-download contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
+      HRIS_HTTP_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Exercise signed JWTs through real HTTP routes
+        run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
+
+
+  browser:
+    name: Chromium authenticated production UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
+      HRIS_HTTP_TEST: "1"
+      HRIS_BROWSER_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Install Chromium fixture browser
+        run: pnpm --filter @gov-hris/worker exec puppeteer browsers install chrome
+      - name: Exercise built UI and signed JWTs through real HTTP routes
+        run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
+
+
+  report_worker:
+    name: Real PDF and XLSX worker artifact pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      NODE_ENV: test
+      SUPABASE_URL: https://example.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: synthetic-ci-only
+      SUPABASE_JWKS_URL: https://example.supabase.co/auth/v1/.well-known/jwks.json
+      REDIS_URL: redis://127.0.0.1:6379
+      HRIS_POSTGRES_TEST: "1"
+      HRIS_REDIS_TEST: "1"
+      HRIS_HTTP_TEST: "1"
+      HRIS_REPORT_WORKER_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Validate and generate shared schema
+        run: |
+          pnpm --filter @gov-hris/api exec prisma validate --schema ../../prisma/schema.prisma
+          pnpm --filter @gov-hris/api db:generate
+      - name: Initialize fresh disposable database only
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
+      - name: Install Chromium fixture browser
+        run: pnpm --filter @gov-hris/worker exec puppeteer browsers install chrome
+      - name: Install PDF text verification utility
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Exercise real worker queue and synthetic storage integration
+        run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
+
+
+  schema_rehearsal:
+    name: Disposable schema SQL and drift rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Generate and apply empty-database schema SQL
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-empty --to-schema-datamodel ../../prisma/schema.prisma --script > "$RUNNER_TEMP/hris-schema.sql"
+          test -s "$RUNNER_TEMP/hris-schema.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/hris-schema.sql"
+      - name: Verify reconstructed schema has no Prisma drift
+        run: pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --exit-code
+      - name: Upload generated SQL for review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: disposable-schema-sql
+          path: ${{ runner.temp }}/hris-schema.sql
+          retention-days: 7
+
+  upgrade_rehearsal:
+    name: Qualified baseline upgrade and restore rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Reconstruct qualified baseline and insert synthetic historical fixture
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          git show 6bc9da4dc9187e926455c3efe93485b536d266ab:prisma/schema.prisma > "$RUNNER_TEMP/baseline.prisma"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-empty --to-schema-datamodel "$RUNNER_TEMP/baseline.prisma" --script > "$RUNNER_TEMP/baseline.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/baseline.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file ../../scripts/qualification/upgrade-fixture.sql
+      - name: Generate and apply additive upgrade
+        run: |
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --script > "$RUNNER_TEMP/upgrade.sql"
+          test -s "$RUNNER_TEMP/upgrade.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/upgrade.sql"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --exit-code
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file ../../scripts/qualification/upgrade-assert.sql
+      - name: Backup and restore into separate disposable database
+        run: |
+          docker exec ${{ job.services.postgres.id }} pg_dump -U postgres -d hris_ci -Fc > "$RUNNER_TEMP/fixture.dump"
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres hris_restore
+          docker exec -i ${{ job.services.postgres.id }} pg_restore -U postgres -d hris_restore --exit-on-error < "$RUNNER_TEMP/fixture.dump"
+          docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d hris_restore -v ON_ERROR_STOP=1 < scripts/qualification/upgrade-assert.sql
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualified-baseline-upgrade-sql
+          path: ${{ runner.temp }}/upgrade.sql
+          retention-days: 7
