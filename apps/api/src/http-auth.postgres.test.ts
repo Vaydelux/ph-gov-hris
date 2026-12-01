@@ -386,6 +386,25 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     try {
       await wait(async()=>logs.includes("worker.started"));
       const access=await token(officer);
+      // Submit a real payroll job alongside the report backlog. This qualifies shared
+      // worker coexistence, not guaranteed simultaneous CPU execution.
+      const employees=await db.employee.findMany({select:{scheduleId:true}});
+      for(const scheduleId of new Set(employees.map(e=>e.scheduleId))){
+        await db.salaryGrade.create({data:{scheduleId,grade:1,steps:{create:{step:1,rate:"10000"}}}});
+      }
+      for(const code of ["GSIS","PHILHEALTH","PAGIBIG","WTAX"] as const){
+        const scheme=await db.governmentContributionScheme.create({data:{code,name:code}});
+        const rule=await db.governmentContributionRule.create({data:{schemeId:scheme.id,effectiveFrom:day("2026-01-01"),employeeBps:0,employerBps:0,note:"Synthetic coexistence only",demo:true}});
+        if(code==="WTAX")await db.taxBracket.create({data:{ruleId:rule.id,fromAmt:"0",baseAmt:"0",rateBps:0}});
+      }
+      const period=await db.payrollPeriod.create({data:{label:randomUUID(),from:day("2027-01-01"),to:day("2027-01-31"),cutoff:day("2027-01-31")}});
+      const generation=await db.permission.create({data:{code:"payroll.generate",description:"Synthetic worker coexistence"}});
+      const generationGrant=await db.rolePermission.create({data:{roleId,permissionId:generation.id}});
+      let queued:{id:string};
+      try{
+        const response=await request<{id:string}>("/payroll/generate",access,"POST",{periodId:period.id});
+        expect(response.status).toBe(201);queued=response.data;
+      }finally{await db.rolePermission.delete({where:{id:generationGrant.id}});}
       const xlsx=await request<{id:string}>("/reports",access,"POST",{type:"EMPLOYEE_LIST",params:{},paramsLabel:"Synthetic directory"});
       const pdf=await request<{id:string}>("/reports",access,"POST",{type:"PAYSLIP",params:{employeePayrollId:ownerLine},paramsLabel:"Synthetic payslip"});
       expect(xlsx.status).toBe(201);expect(pdf.status).toBe(201);
@@ -396,6 +415,10 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
       await wait(async()=>{const probe=await request<{workerSignal:{status:string}}>("/operations/queue-health",access);return probe.status===200&&probe.data.workerSignal.status==="recent";});
       const ids=[xlsx.data.id,pdf.data.id,register.data.id,attendance.data.id];
       await wait(async()=>await db.reportRun.count({where:{id:{in:ids},status:"DONE"}})===4);
+      await wait(async()=> (await db.payrollRun.findUniqueOrThrow({where:{id:queued.id}})).status==="COMPUTED");
+      expect(await db.employeePayroll.count({where:{runId:queued.id}})).toBe(employees.length);
+      expect(await db.payrollAttendanceSnapshot.count({where:{payroll:{runId:queued.id}}})).toBe(employees.length);
+      expect(await db.auditLog.count({where:{entityId:queued.id,action:"payroll.queue_generate"}})).toBe(1);
       const rows=await db.reportRun.findMany({where:{id:{in:ids}},include:{file:true}});
       expect(rows).toHaveLength(4);
       const workerRequire=createRequire(resolve(process.cwd(),"../worker/package.json"));
@@ -414,8 +437,12 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
         if(row.type==="PAYSLIP"){
           const extracted=execFileSync("pdftotext",["-","-"],{input:bytes!,encoding:"utf8",timeout:10000});
           expect(extracted).toContain("Government HRIS");
-          expect(extracted).toContain("Synthetic owner");
-          expect(extracted).toContain("Net: 1000");
+          expect(extracted).toContain("Employee: Synthetic owner");
+          expect(extracted).toContain("Net: 1000.00");
+          expect(extracted).toContain("Gross");
+          expect(extracted).toContain("Total deductions");
+          expect(extracted).toContain(ownerNumber);
+          expect(extracted).not.toContain(otherNumber);
           expect(extracted).not.toContain("Synthetic other");
         }
         if(row.type!=="PAYSLIP"){

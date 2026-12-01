@@ -21,6 +21,7 @@ import { withDeliveryDeadline } from "./queue-delivery";
 import { decimalCents, lineView, periodView, runView } from "./payroll-view";
 import { reconcilePayroll } from "./payroll-reconciliation";
 import { diagnoseLoan } from "./loan-reconciliation";
+import { governanceIssue,validPolicyEvidence } from "../../../packages/payroll-processing/src/governance";
 import { productionPayrollEnabled } from "../../../packages/payroll-processing/src/policy-guard";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
@@ -47,6 +48,12 @@ export class PayrollService implements OnModuleDestroy {
   /** Persist the run and audit together. A repeat request repairs a missing enqueue. */
   private assertProductionPolicy() {
     if(!productionPayrollEnabled(process.env))throw new ConflictException({code:"POLICY_REVIEW",message:"Production payroll policy approval required."});
+  }
+
+  private assertGovernance(stage:"verify"|"approve"|"release",actor:AuthUser,run:{createdBy?:string|null;verifiedBy?:string|null;approvedBy?:string|null;policyEvidence?:unknown}) {
+    if(process.env.NODE_ENV!=="production"&&process.env.HRIS_PAYROLL_REQUIRE_SEPARATION!=="1")return;
+    if(governanceIssue(stage,actor.sub,run))throw new ConflictException({code:"SEGREGATION_REQUIRED",message:"Distinct recorded payroll actors are required."});
+    if(!validPolicyEvidence(run.policyEvidence,process.env.NODE_ENV==="production"))throw new ConflictException({code:"POLICY_EVIDENCE_REQUIRED",message:"Historical policy evidence requires review."});
   }
 
   async generate(periodId: string, actor: AuthUser) {
@@ -100,6 +107,7 @@ export class PayrollService implements OnModuleDestroy {
       if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
       if (!from.includes(run.status)) throw new ConflictException({ code: "INVALID_STATE", message: `Run is ${run.status}.` });
       assertPayrollTransition(run.status as never, to);
+      this.assertGovernance(to==="VERIFIED"?"verify":"approve",actor,run);
 
       // Compare-and-set prevents concurrent verify/approve requests from
       // both advancing the same previously-read state.
@@ -132,6 +140,7 @@ export class PayrollService implements OnModuleDestroy {
       if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
       if (run.status !== "APPROVED") throw new ConflictException({ code: "INVALID_STATE", message: "Only APPROVED runs release." });
       assertPayrollTransition(run.status, "RELEASED");
+      this.assertGovernance("release",actor,run);
 
       // Claim before side effects. The transaction rolls back the claim on any error.
       const changed = await tx.payrollRun.updateMany({
@@ -143,11 +152,16 @@ export class PayrollService implements OnModuleDestroy {
       }
       const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, gross:true,totalDeduct:true,net:true,rulesUsed: true } });
       // Never release inconsistent individual arithmetic, even when totals cancel.
+      let sumGross=0n,sumDeduct=0n,sumNet=0n;
       for(const line of lines){
         const gross=BigInt(decimalCents(line.gross)),deduct=BigInt(decimalCents(line.totalDeduct)),net=BigInt(decimalCents(line.net)),loan=BigInt(decimalCents(line.loan));
         if(gross<0n||deduct<0n||net<0n||loan<0n||loan>deduct||gross-deduct!==net)
           throw new ConflictException({code:"PAYROLL_RECONCILIATION_REQUIRED",message:"Invalid individual payroll arithmetic."});
+        sumGross+=gross;sumDeduct+=deduct;sumNet+=net;
       }
+      const snapshots=await tx.payrollAttendanceSnapshot.count({where:{payroll:{runId}}});
+      if(!lines.length||lines.length!==run.employeeCount||snapshots!==lines.length||sumGross!==BigInt(decimalCents(run.gross))||sumDeduct!==BigInt(decimalCents(run.deductions))||sumNet!==BigInt(decimalCents(run.net)))
+        throw new ConflictException({code:"PAYROLL_RECONCILIATION_REQUIRED",message:"Payroll totals, employee count or attendance snapshots require review."});
       // The unique run ID makes numbers stable across retries and overlapping period labels.
       const existingSlips = await tx.payslip.findMany({ where: { payroll: { runId } }, select: { employeePayrollId: true } });
       // An approved run cannot legitimately contain committed release artifacts:

@@ -93,6 +93,9 @@ export class WorkforceReviewController{
    if(!has(user,stage==="SUPERVISOR"?"leave.approve.supervisor":"leave.approve.hr"))throw new ForbiddenException();
    if(stage==="HR"&&input.action==="APPROVE")conflict("POLICY_REVIEW","Final approval requires qualified entitlement, calendar and payroll integration.");
    if(await db.leaveLedgerEntry.count({where:{refId:id}}))conflict("LEDGER_REVIEW","Existing ledger activity requires review.");
+   const prior=await db.leaveApproval.findMany({where:{requestId:id},select:{stage:true,action:true},take:3});
+   if(stage==="SUPERVISOR"&&prior.length||stage==="HR"&&(prior.length!==1||prior[0].stage!=="SUPERVISOR"||prior[0].action!=="APPROVE"))
+     conflict("APPROVAL_HISTORY_REVIEW","Unexpected leave approval history requires review.");
    const status=input.action==="REJECT"?"REJECTED":"PENDING_HR";
    const changed=await db.leaveRequest.updateMany({where:{id,status:row.status},data:{status}});
    if(changed.count!==1)conflict("INVALID_STATE","Leave request changed concurrently.");

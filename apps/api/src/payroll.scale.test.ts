@@ -68,7 +68,7 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
       await prisma.loanLedgerEntry.createMany({data:loans.map(l=>({loanId:l.id,type:"DISBURSEMENT",amount:"1000",refType:"SYSTEM",refId:randomUUID(),memo:"Synthetic opening",actorId}))});
     }
     const period = await prisma.payrollPeriod.create({ data: { label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30") } });
-    const run = await prisma.payrollRun.create({ data: { periodId: period.id, status: "QUEUED", idempotencyKey: "run:" + period.id, log: [] } });
+    const run = await prisma.payrollRun.create({ data: { periodId: period.id, status: "QUEUED", idempotencyKey: "run:" + period.id, log: [],createdBy:actorId } });
     if(mixed){
       const overlap=await prisma.employeeCompensation.create({data:{employeeId:employees[0].id,scheduleId:schedule.id,salaryGrade:1,salaryStep:1,monthlyRate:"10000",effectiveFrom:day("2026-11-15"),changedBy:actorId}});
       await expect(computeRun(prisma,run.id)).rejects.toThrow(/compensation history/);
@@ -115,15 +115,25 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
     const service = Object.create(PayrollService.prototype) as InstanceType<typeof PayrollService>;
     Object.defineProperty(service, "prisma", { value: prisma });
     const actor = { sub: actorId, email: "synthetic@example.test", fullName: "Synthetic Officer", roleCodes: [], permissions: new Set(["payroll.verify", "payroll.approve", "payroll.release"]) };
-    await service.verify(run.id, actor);
-    await service.approve(run.id, actor);
+    const verifier={...actor,sub:randomUUID()},approver={...actor,sub:randomUUID()};
+    const previous=process.env.HRIS_PAYROLL_REQUIRE_SEPARATION;
+    process.env.HRIS_PAYROLL_REQUIRE_SEPARATION="1";
+    try{
+      await expect(service.verify(run.id,actor)).rejects.toMatchObject({response:{code:"SEGREGATION_REQUIRED"}});
+      await service.verify(run.id,verifier);
+      await service.approve(run.id,approver);
+    }finally{
+      if(previous===undefined)delete process.env.HRIS_PAYROLL_REQUIRE_SEPARATION;else process.env.HRIS_PAYROLL_REQUIRE_SEPARATION=previous;
+    }
     const beforeRelease = queries;
     const releaseStarted = performance.now();
-    await service.release(run.id, actor);
+    process.env.HRIS_PAYROLL_REQUIRE_SEPARATION="1";
+    try{await service.release(run.id,{...actor,sub:randomUUID()});}
+    finally{if(previous===undefined)delete process.env.HRIS_PAYROLL_REQUIRE_SEPARATION;else process.env.HRIS_PAYROLL_REQUIRE_SEPARATION=previous;}
     const releaseMs = Math.round(performance.now() - releaseStarted);
     const releaseQueries = queries - beforeRelease;
     expect(await prisma.payslip.count({ where: { payroll: { runId: run.id } } })).toBe(size);
-    expect(await prisma.loanLedgerEntry.count({ where: { refId: run.id, actorId } })).toBe(size / 5);
+    expect(await prisma.loanLedgerEntry.count({ where: { refId: run.id, type:"PAYROLL_PAYMENT" } })).toBe(size / 5);
     expect(await prisma.employeeLoan.count({where:{balance:"900",status:"ACTIVE"}})).toBe(size/5);
     expect(await prisma.attendanceDay.count({ where: { finalized: true } })).toBe(size * 20);
     expect(await prisma.auditLog.count({ where: { entityId: run.id, action: "payroll.release" } })).toBe(1);

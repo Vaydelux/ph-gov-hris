@@ -42,7 +42,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30"),
     } });
     const run = await db.payrollRun.create({ data: {
-      periodId: period.id, idempotencyKey: key, status, log: [], net: "1000.00",
+      periodId: period.id, idempotencyKey: key, status, log: [], net: withEmployee?"1000.00":"0",gross:withEmployee?"1200":"0",deductions:withEmployee?"200":"0",employeeCount:withEmployee?1:0,
     } });
     if (!withEmployee) return { run, lineId: "", loanId: "", attendanceId: "" };
     const agency = await db.agency.create({ data: { code: key, name: "Fixture" } });
@@ -59,7 +59,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     const line = await db.employeePayroll.create({ data: {
       runId: run.id, employeeId: employee.id, snapshot: { name: "Synthetic Employee" },
       basic: "1200", gross: "1200", gsis: "0", philhealth: "0", pagibig: "0", wtax: "0",
-      loan: "200", totalDeduct: "200", net: "1000", rulesUsed: {},
+      loan: "200", totalDeduct: "200", net: "1000", rulesUsed: {},attendance:{create:{present:1,lateDays:0,absent:0,otMin:0,lateMin:0,utMin:0}},
     } });
     const loanType = await db.loanType.create({ data: { code: key, name: "Fixture", maxAmount: "1000", maxTermMonths: 12 } });
     const loan = await db.employeeLoan.create({ data: {
@@ -176,9 +176,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     }
     await db.payrollEarning.create({ data: { employeePayrollId: lineId, label: "Stale fixture", amount: "1" } });
     await db.payrollDeduction.create({ data: { employeePayrollId: lineId, label: "Stale fixture", amount: "1" } });
-    await db.payrollAttendanceSnapshot.create({ data: {
-      employeePayrollId: lineId, present: 0, lateDays: 0, absent: 0, otMin: 0, lateMin: 0, utMin: 0,
-    } });
+    await db.payrollAttendanceSnapshot.update({where:{employeePayrollId:lineId},data:{present:0,lateDays:0,absent:0,otMin:0,lateMin:0,utMin:0}});
     await Promise.all([computeRun(db, run.id), computeRun(peer, run.id)]);
     const finished = await db.payrollRun.findUniqueOrThrow({ where: { id: run.id } });
     const lines = await db.employeePayroll.findMany({ where: { runId: run.id }, orderBy: { id: "asc" } });
@@ -361,6 +359,16 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect((await db.payrollRun.findUniqueOrThrow({where:{id:run.id}})).status).toBe("APPROVED");
     expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(0);
     expect((await db.attendanceDay.findUniqueOrThrow({where:{id:attendanceId}})).finalized).toBe(false);
+    expect(await auditCount(run.id,"payroll.release")).toBe(0);
+  });
+  it("rejects incorrect run aggregates and missing attendance snapshots before release",async()=>{
+    const {run,lineId}=await fixture("APPROVED",true);
+    await db.payrollRun.update({where:{id:run.id},data:{net:"999"}});
+    await expect(service(peer).release(run.id,actor)).rejects.toMatchObject({response:{code:"PAYROLL_RECONCILIATION_REQUIRED"}});
+    await db.payrollRun.update({where:{id:run.id},data:{net:"1000"}});
+    await db.payrollAttendanceSnapshot.delete({where:{employeePayrollId:lineId}});
+    await expect(service(peer).release(run.id,actor)).rejects.toMatchObject({response:{code:"PAYROLL_RECONCILIATION_REQUIRED"}});
+    expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(0);
     expect(await auditCount(run.id,"payroll.release")).toBe(0);
   });
   it("posts the last exact installment once and closes the loan at zero",async()=>{

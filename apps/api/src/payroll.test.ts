@@ -92,7 +92,7 @@ describe("payroll state and audit transaction integrity", () => {
 
   it("releases payslips, attendance, state and audit as one transaction", async () => {
     const period = { label: "2026-11", from: new Date("2026-11-01T00:00:00Z"), to: new Date("2026-11-30T00:00:00Z") };
-    const approved = { id: "run-1", status: "APPROVED", period, net: { toString: () => "1234.56" } };
+    const approved = { id: "run-1", status: "APPROVED", period,employeeCount:1,gross:"1234.56",deductions:"0.00", net: { toString: () => "1234.56" } };
     const released = { ...approved, status: "RELEASED" };
     const tx = {
       payrollRun: {
@@ -101,6 +101,7 @@ describe("payroll state and audit transaction integrity", () => {
         update: vi.fn().mockResolvedValue(released),
       },
       employeePayroll: { findMany: vi.fn().mockResolvedValue([{ id: "line-1", employeeId: "employee-1", loan: "0.00",gross:"1234.56",totalDeduct:"0.00",net:"1234.56" }]) },
+      payrollAttendanceSnapshot:{count:vi.fn().mockResolvedValue(1)},
       payslip: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       employeeLoan: { findFirst: vi.fn() },
       loanLedgerEntry: { upsert: vi.fn(), count: vi.fn().mockResolvedValue(0) },

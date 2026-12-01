@@ -14,6 +14,7 @@ import type { PrismaClient, Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { computePayroll, resolveEffectiveRule } from "@gov-hris/contracts";
 import { validateContribution, validateTaxBrackets, validatePeriodRuleVersions, productionPayrollEnabled } from "./policy-guard";
+import { capturePolicyEvidence } from "./governance";
 
 const cents = (d: { toString(): string }) => {
   const m=/^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(d.toString());
@@ -72,6 +73,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     }));
 
     validateTaxBrackets(brackets);
+    const policyEvidence=capturePolicyEvidence({periodFrom:run.period.from.toISOString().slice(0,10),periodTo:asOf,rules:[gsis,ph,pi,wtax],taxBrackets:[...brackets].sort((a,b)=>a.fromCents-b.fromCents)});
     const employees = await tx.employee.findMany({
       where: { status: "ACTIVE" },
       include: {
@@ -183,7 +185,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     await tx.payrollRun.update({
       where: { id: runId },
       data: {
-        status: "COMPUTED", progress: 100, employeeCount: employees.length,
+        status: "COMPUTED", progress: 100, employeeCount: employees.length, policyEvidence,
         gross: phpOf(gross), deductions: phpOf(deduct), net: phpOf(net),
         stage: "Computed", log: { push: "Computed and persisted as snapshots" },
       },

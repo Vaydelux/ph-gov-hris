@@ -402,3 +402,51 @@ jobs:
       - name: Exercise real worker queue and synthetic storage integration
         run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
 
+
+  schema_rehearsal:
+    name: Disposable schema SQL and drift rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Generate and apply empty-database schema SQL
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-empty --to-schema-datamodel ../../prisma/schema.prisma --script > "$RUNNER_TEMP/hris-schema.sql"
+          test -s "$RUNNER_TEMP/hris-schema.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/hris-schema.sql"
+      - name: Verify reconstructed schema has no Prisma drift
+        run: pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --exit-code
+      - name: Upload generated SQL for review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: disposable-schema-sql
+          path: ${{ runner.temp }}/hris-schema.sql
+          retention-days: 7

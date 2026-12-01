@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { reconcileQueued } from "./reconcile";
 import { canAccessReport, profilePermissions, reportRequest } from "../../../packages/report-processing/src/policy";
 import { finalizeReport } from "../../../packages/report-processing/src/finalize-report";
+import { renderPayslip } from "../../../packages/report-processing/src/payslip-template";
 import { publishReportArtifact } from "../../../packages/report-processing/src/artifact-lifecycle";
 import { createClient } from "@supabase/supabase-js";
 import { Queue, QueueEvents, Worker, type Job } from "bullmq";
@@ -86,13 +87,10 @@ const reportsWorker = new Worker(
       // PDF via Puppeteer (server-side only — never in the browser)
       const { default: puppeteer } = await import("puppeteer");
       if (parsed.data.type !== "PAYSLIP") throw new Error("Invalid payslip request");
-      const line = await prisma.employeePayroll.findFirst({ where: { id: parsed.data.params.employeePayrollId, run: { status: "RELEASED" }, payslip: { isNot: null } } });
+      const line = await prisma.employeePayroll.findFirst({ where: { id: parsed.data.params.employeePayrollId, run: { status: "RELEASED" }, payslip: { isNot: null } },include:{payslip:true,run:{include:{period:true}}} });
       if (!line) throw new Error("Released payslip no longer available");
-      const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-      const html = `<html><body style="font-family:Inter,Arial;padding:32px">
-        <h2>Government HRIS — Payslip</h2>
-        <p>${escapeHtml(JSON.stringify(line.snapshot))}</p>
-        <p>Net: ${escapeHtml(line.net.toString())}</p></body></html>`;
+      if(!line.payslip)throw new Error("Released payslip reference missing");
+      const html=renderPayslip({...line,number:line.payslip.number,period:line.run.period.label,releasedAt:line.payslip.releasedAt});
       const browser = await puppeteer.launch({ headless: true, args: ["--no-sandbox"] });
       try {
         const page = await browser.newPage();

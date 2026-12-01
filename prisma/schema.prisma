@@ -610,6 +610,7 @@ model PayrollRun {
   stage           String?
   log             String[]
   employeeCount   Int               @default(0)
+  policyEvidence  Json?             // immutable calculation input evidence; historical runs may lack it
   gross           Decimal           @default(0) @db.Decimal(17, 2)
   deductions      Decimal           @default(0) @db.Decimal(17, 2)
   net             Decimal           @default(0) @db.Decimal(17, 2)

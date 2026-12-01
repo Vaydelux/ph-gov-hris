@@ -116,7 +116,7 @@ export class WorkforceController {
       const type=await db.leaveType.findUnique({where:{id:input.leaveTypeId},include:{policies:{where:{effectiveFrom:{lte:end}},take:1001}}});
       if(!type?.active||type.requiresDoc||type.policies.length>1000)review("Leave type requires manual or document review.");
       const shifts=await db.employeeScheduleAssignment.findMany({where:{employeeId:me.id,from:{lte:end},OR:[{to:null},{to:{gte:start}}]},include:{shift:true},take:2});
-      if(shifts.length!==1||shifts[0].from>start||(shifts[0].to&&shifts[0].to<end)||shifts[0].shift.endMin<=shifts[0].shift.startMin||shifts[0].shift.startMin<0||shifts[0].shift.endMin>1440)review("A single effective ordinary shift is required.");
+      if(shifts.length!==1||shifts[0].from>start||(shifts[0].to&&shifts[0].to<end)||shifts[0].shift.endMin<=shifts[0].shift.startMin||shifts[0].shift.startMin<0||shifts[0].shift.endMin>1440||shifts[0].shift.lunchMin<0||shifts[0].shift.lunchMin>=shifts[0].shift.endMin-shifts[0].shift.startMin||shifts[0].shift.graceMin<0)review("A single effective ordinary shift is required.");
       const holidays=await db.holiday.findMany({where:{date:{gte:start,lte:end}},select:{date:true}});
       const days=workingDaysInclusive(input.startDate,input.endDate,new Set(holidays.map(h=>date(h.date))));
       if(days<=0)review("No working days in selected date range.");
