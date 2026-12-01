@@ -802,6 +802,7 @@ model EmployeeLoan {
   loanType        LoanType              @relation(fields: [loanTypeId], references: [id], onDelete: Restrict)
   ledger          LoanLedgerEntry[]
   schedule        LoanPaymentSchedule[]
+  receipts        LoanReceipt[]
   @@index([employeeId, status])
 }
 
@@ -816,6 +817,7 @@ model LoanLedgerEntry {
   actorId   String
   at        DateTime     @default(now())
   loan      EmployeeLoan @relation(fields: [loanId], references: [id], onDelete: Restrict)
+  receipt   LoanReceipt?
   @@unique([loanId, refType, refId]) // one payroll deduction per run per loan — retries can never double-post
   @@index([loanId, at])
   @@index([refType, refId])
@@ -829,7 +831,23 @@ model LoanPaymentSchedule {
   paidAt   DateTime?
   paidVia  String?
   loan     EmployeeLoan @relation(fields: [loanId], references: [id], onDelete: Cascade)
+  receipt  LoanReceipt?
   @@unique([loanId, seq])
+}
+
+// Exact one-installment receipt allocation; no inferred historical allocations.
+model LoanReceipt {
+  id String @id @db.Uuid
+  loanId String @db.Uuid
+  ledgerId String @unique @db.Uuid
+  scheduleId String @unique @db.Uuid
+  amount Decimal @db.Decimal(15,2)
+  actorId String @db.Uuid
+  postedAt DateTime @default(now())
+  loan EmployeeLoan @relation(fields:[loanId],references:[id],onDelete:Restrict)
+  ledger LoanLedgerEntry @relation(fields:[ledgerId],references:[id],onDelete:Restrict)
+  schedule LoanPaymentSchedule @relation(fields:[scheduleId],references:[id],onDelete:Restrict)
+  @@index([loanId])
 }
 
 // ================= recruitment =================

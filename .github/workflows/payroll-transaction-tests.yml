@@ -20,6 +20,7 @@ on:
       - "scripts/hris-browser-smoke.cjs"
       - "docs/PAYROLL_RELEASE_PREFLIGHT.md"
       - "prisma/schema.prisma"
+      - "scripts/qualification/**"
       - ".github/workflows/payroll-transaction-tests.yml"
   workflow_dispatch:
 
@@ -449,4 +450,65 @@ jobs:
         with:
           name: disposable-schema-sql
           path: ${{ runner.temp }}/hris-schema.sql
+          retention-days: 7
+
+  upgrade_rehearsal:
+    name: Qualified baseline upgrade and restore rehearsal
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hris_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hris_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/hris_ci
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+      - run: pnpm install --no-frozen-lockfile
+      - name: Reconstruct qualified baseline and insert synthetic historical fixture
+        run: |
+          test "$DATABASE_URL" = 'postgresql://postgres:postgres@127.0.0.1:5432/hris_ci'
+          test "$DIRECT_URL" = "$DATABASE_URL"
+          git show 6bc9da4dc9187e926455c3efe93485b536d266ab:prisma/schema.prisma > "$RUNNER_TEMP/baseline.prisma"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-empty --to-schema-datamodel "$RUNNER_TEMP/baseline.prisma" --script > "$RUNNER_TEMP/baseline.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/baseline.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file ../../scripts/qualification/upgrade-fixture.sql
+      - name: Generate and apply additive upgrade
+        run: |
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --script > "$RUNNER_TEMP/upgrade.sql"
+          test -s "$RUNNER_TEMP/upgrade.sql"
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file "$RUNNER_TEMP/upgrade.sql"
+          pnpm --filter @gov-hris/api exec prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel ../../prisma/schema.prisma --exit-code
+          pnpm --filter @gov-hris/api exec prisma db execute --schema ../../prisma/schema.prisma --file ../../scripts/qualification/upgrade-assert.sql
+      - name: Backup and restore into separate disposable database
+        run: |
+          docker exec ${{ job.services.postgres.id }} pg_dump -U postgres -d hris_ci -Fc > "$RUNNER_TEMP/fixture.dump"
+          docker exec ${{ job.services.postgres.id }} createdb -U postgres hris_restore
+          docker exec -i ${{ job.services.postgres.id }} pg_restore -U postgres -d hris_restore --exit-on-error < "$RUNNER_TEMP/fixture.dump"
+          docker exec -i ${{ job.services.postgres.id }} psql -U postgres -d hris_restore -v ON_ERROR_STOP=1 < scripts/qualification/upgrade-assert.sql
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qualified-baseline-upgrade-sql
+          path: ${{ runner.temp }}/upgrade.sql
           retention-days: 7

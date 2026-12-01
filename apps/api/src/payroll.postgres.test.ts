@@ -396,6 +396,35 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(await db.payslip.count({where:{employeePayrollId:{in:[a.lineId,b.lineId]}}})).toBe(1);
     expect(await db.loanLedgerEntry.count({where:{loanId:a.loanId,type:"PAYROLL_PAYMENT"}})).toBe(1);
   });
+  it("qualifies exact receipt replay, conflict, and atomic installment posting",async()=>{
+    const {postQualifiedReceipt}=await import("./loan-receipt");
+    const {loanId}=await fixture("APPROVED",true);
+    const officer={...actor,permissions:new Set(["loans.manage"])};
+    await db.loanPaymentSchedule.createMany({data:Array.from({length:5},(_,i)=>({loanId,seq:i+1,amount:"200"}))});
+    const receiptId=randomUUID(),input={loanId,receiptId,amountCents:20000};
+    const results=await Promise.all([postQualifiedReceipt(db,input,officer),postQualifiedReceipt(peer,input,officer)]);
+    expect(results.filter(x=>!x.replayed)).toHaveLength(1);
+    expect(results[0].ledgerId).toBe(results[1].ledgerId);
+    expect(await db.loanReceipt.count({where:{loanId}})).toBe(1);
+    expect(await db.loanPaymentSchedule.count({where:{loanId,paidAt:{not:null}}})).toBe(1);
+    expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("800");
+    await expect(postQualifiedReceipt(db,{...input,amountCents:10000},officer)).rejects.toMatchObject({response:{code:"LOAN_RECEIPT_REVIEW"}});
+    await expect(postQualifiedReceipt(db,{...input,receiptId:randomUUID(),amountCents:19999},officer)).rejects.toMatchObject({response:{code:"LOAN_RECEIPT_REVIEW"}});
+    expect(await auditCount(loanId,"loan.receipt_qualified")).toBe(1);
+    const constraint="ci_receipt_"+loanId.replaceAll("-","");
+    await db.$executeRawUnsafe(`ALTER TABLE "AuditLog" ADD CONSTRAINT "${constraint}" CHECK ("action" <> 'loan.receipt_qualified') NOT VALID`);
+    try{
+      await expect(postQualifiedReceipt(peer,{...input,receiptId:randomUUID()},officer)).rejects.toThrow();
+      expect(await db.loanReceipt.count({where:{loanId}})).toBe(1);
+      expect(await db.loanPaymentSchedule.count({where:{loanId,paidAt:{not:null}}})).toBe(1);
+      expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}})).balance.toString()).toBe("800");
+    }finally{await db.$executeRawUnsafe('ALTER TABLE "AuditLog" DROP CONSTRAINT "'+constraint+'"');}
+    const another=await fixture("APPROVED",true);
+    await expect(postQualifiedReceipt(db,{...input,loanId:another.loanId},officer)).rejects.toMatchObject({response:{code:"LOAN_RECEIPT_REVIEW"}});
+    for(let i=0;i<4;i++)await postQualifiedReceipt(db,{...input,receiptId:randomUUID()},officer);
+    expect((await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}}))).toMatchObject({status:"PAID"});
+    expect(await db.loanReceipt.count({where:{loanId}})).toBe(5);
+  });
   it("posts the last exact installment once and closes the loan at zero",async()=>{
     const {run,loanId}=await fixture("APPROVED",true);
     await db.employeeLoan.update({where:{id:loanId},data:{balance:"200"}});
