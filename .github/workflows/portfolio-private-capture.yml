@@ -1,0 +1,77 @@
+name: Private portfolio screenshot capture — HRIS fictional preview
+on:
+  push:
+    branches: [evidence/portfolio-capture-20261201]
+    paths: ['.github/workflows/portfolio-private-capture.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VITE_APP_MODE: preview
+      SOURCE_COMMIT: 'f2a539d3f8b96c660aa285e241201b993a850882'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f2a539d3f8b96c660aa285e241201b993a850882'
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 'f2a539d3f8b96c660aa285e241201b993a850882'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install isolated browser tooling
+        run: |
+          mkdir -p "$RUNNER_TEMP/capture-tools" "$RUNNER_TEMP/private-captures"
+          cd "$RUNNER_TEMP/capture-tools"
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Build credential-free local preview
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Capture fictional dashboard on isolated loopback
+        run: |
+          set -euo pipefail
+          python3 -m http.server 5173 --bind 127.0.0.1 --directory dist > "$RUNNER_TEMP/http.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do curl -fsS http://127.0.0.1:5173/ >/dev/null && break; sleep 1; done
+          cat > "$RUNNER_TEMP/capture-tools/capture.cjs" <<'JS'
+          const {chromium}=require('playwright'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+          const origin='http://127.0.0.1:5173',output=path.join(process.env.RUNNER_TEMP,'private-captures');
+          async function capture(browser,width,height){
+            const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:1,reducedMotion:'reduce',permissions:[],serviceWorkers:'block',acceptDownloads:false});
+            try{
+              await context.route('**/*',route=>{const r=route.request(),u=new URL(r.url());return ['GET','HEAD'].includes(r.method())&&(u.origin===origin||['data:','blob:'].includes(u.protocol))?route.continue():route.abort()});
+              await context.routeWebSocket('**/*',ws=>ws.close());
+              const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.name));
+              const res=await page.goto(origin+'/#/login',{waitUntil:'load'});assert.equal(res.status(),200);
+              await page.getByRole('button',{name:'Administrator',exact:true}).click();
+              await page.getByRole('button',{name:'Sign in to HRIS',exact:true}).click();
+              await page.waitForURL('**/#/dashboard',{timeout:15000});
+              await page.getByText(/Preview Role/i).first().waitFor({state:'visible',timeout:10000});
+              assert.match(await page.locator('body').innerText(),/dashboard/i);
+              await page.evaluate(()=>document.fonts.ready);
+              await page.waitForTimeout(1000);
+              const body=await page.locator('body').innerText();
+              assert.doesNotMatch(body,/something went wrong|application error|authentication required|enter your password/i);
+              assert.equal(await page.locator('input[type=password]').count(),0);
+              assert.equal(errors.length,0);
+              const name='hris-'+width+'.png',bytes=await page.screenshot({animations:'disabled',timeout:15000});
+              fs.writeFileSync(path.join(output,name),bytes,{flag:'wx'});
+              return {file:name,width,height,sha256:crypto.createHash('sha256').update(bytes).digest('hex'),scope:'fictional preview data only',ownerApproval:false};
+            }finally{await context.close()}
+          }
+          (async()=>{const browser=await chromium.launch({headless:true});try{const sizes=[[1440,900],[390,844]];const results=await Promise.all(sizes.map(([w,h])=>capture(browser,w,h)));fs.writeFileSync(path.join(output,'receipt.json'),JSON.stringify({source:process.env.SOURCE_COMMIT,results},null,2)+'\n');}finally{await browser.close()}})().catch(e=>{console.error(e.name);process.exitCode=1});
+          JS
+          node "$RUNNER_TEMP/capture-tools/capture.cjs"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: hris-private-portfolio-review
+          path: ${{ runner.temp }}/private-captures/
+          if-no-files-found: error
+          retention-days: 7
