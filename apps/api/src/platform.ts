@@ -42,7 +42,8 @@ declare module "express" {
 /** Every request gets a correlation id that flows through logs + audit + API errors. */
 export class CorrelationMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction) {
-    req.correlationId = (req.headers["x-correlation-id"] as string) ?? randomUUID();
+    const supplied=req.headers["x-correlation-id"];
+    req.correlationId=typeof supplied==="string"&&/^[A-Za-z0-9_-]{1,80}$/.test(supplied)?supplied:randomUUID();
     res.setHeader("x-correlation-id", req.correlationId);
     next();
   }

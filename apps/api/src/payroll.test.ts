@@ -100,7 +100,7 @@ describe("payroll state and audit transaction integrity", () => {
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         update: vi.fn().mockResolvedValue(released),
       },
-      employeePayroll: { findMany: vi.fn().mockResolvedValue([{ id: "line-1", employeeId: "employee-1", loan: "0.00" }]) },
+      employeePayroll: { findMany: vi.fn().mockResolvedValue([{ id: "line-1", employeeId: "employee-1", loan: "0.00",gross:"1234.56",totalDeduct:"0.00",net:"1234.56" }]) },
       payslip: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn().mockResolvedValue({ count: 1 }) },
       employeeLoan: { findFirst: vi.fn() },
       loanLedgerEntry: { upsert: vi.fn(), count: vi.fn().mockResolvedValue(0) },

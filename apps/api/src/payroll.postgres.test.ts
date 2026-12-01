@@ -66,6 +66,7 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
       refNo: key, employeeId: employee.id, loanTypeId: loanType.id, appliedAmount: "1000",
       termMonths: 5, installment: "200", balance: "1000", status: "ACTIVE",
     } });
+    await db.loanLedgerEntry.create({data:{loanId:loan.id,type:"DISBURSEMENT",amount:"1000",refType:"SYSTEM",refId:randomUUID(),memo:"Synthetic opening",actorId:actor.sub}});
     await db.employeePayroll.update({ where: { id: line.id }, data: { rulesUsed: { loanId: loan.id } } });
     const attendance = await db.attendanceDay.create({ data: {
       employeeId: employee.id, date: day("2026-11-01"), status: "ON_TIME",
@@ -351,9 +352,21 @@ describe.skipIf(!enabled)("disposable PostgreSQL payroll integration", () => {
     expect(await db.loanLedgerEntry.count({where:{loanId,refId:run.id}})).toBe(0);
     expect((await db.attendanceDay.findUniqueOrThrow({where:{id:attendanceId}})).finalized).toBe(false);
   });
+  it("rejects missing historical disbursement and offset line corruption before release",async()=>{
+    const {run,lineId,loanId,attendanceId}=await fixture("APPROVED",true);
+    await db.loanLedgerEntry.deleteMany({where:{loanId}});
+    await expect(service(db).release(run.id,actor)).rejects.toMatchObject({response:{code:"LOAN_REVIEW_REQUIRED"}});
+    await db.employeePayroll.update({where:{id:lineId},data:{net:"1001"}});
+    await expect(service(db).release(run.id,actor)).rejects.toMatchObject({response:{code:"PAYROLL_RECONCILIATION_REQUIRED"}});
+    expect((await db.payrollRun.findUniqueOrThrow({where:{id:run.id}})).status).toBe("APPROVED");
+    expect(await db.payslip.count({where:{employeePayrollId:lineId}})).toBe(0);
+    expect((await db.attendanceDay.findUniqueOrThrow({where:{id:attendanceId}})).finalized).toBe(false);
+    expect(await auditCount(run.id,"payroll.release")).toBe(0);
+  });
   it("posts the last exact installment once and closes the loan at zero",async()=>{
     const {run,loanId}=await fixture("APPROVED",true);
     await db.employeeLoan.update({where:{id:loanId},data:{balance:"200"}});
+    await db.loanLedgerEntry.create({data:{loanId,type:"MANUAL_PAYMENT",amount:"800",refType:"MANUAL",refId:randomUUID(),memo:"Synthetic prior payment",actorId:actor.sub}});
     const outcomes=await Promise.allSettled([service(db).release(run.id,actor),service(peer).release(run.id,actor)]);
     expect(outcomes.filter(x=>x.status==="fulfilled")).toHaveLength(1);
     const loan=await db.employeeLoan.findUniqueOrThrow({where:{id:loanId}});

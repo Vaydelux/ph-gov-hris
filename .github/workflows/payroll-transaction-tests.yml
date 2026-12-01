@@ -15,6 +15,8 @@ on:
       - "packages/payroll-processing/**"
       - "packages/report-processing/**"
       - "scripts/link-prisma-runtime.cjs"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - "scripts/hris-browser-smoke.cjs"
       - "docs/PAYROLL_RELEASE_PREFLIGHT.md"
       - "prisma/schema.prisma"
@@ -395,6 +397,8 @@ jobs:
           pnpm --filter @gov-hris/api exec prisma db push --schema ../../prisma/schema.prisma --skip-generate
       - name: Install Chromium fixture browser
         run: pnpm --filter @gov-hris/worker exec puppeteer browsers install chrome
+      - name: Install PDF text verification utility
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Exercise real worker queue and synthetic storage integration
         run: pnpm --filter @gov-hris/api exec vitest run src/http-auth.postgres.test.ts
 

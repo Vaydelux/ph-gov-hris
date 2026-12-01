@@ -59,10 +59,13 @@ describe.skipIf(!enabled)("isolated synthetic payroll scale", () => {
         await prisma.employeeCompensation.createMany({data:batch.map(e=>({employeeId:e.id,scheduleId:e.scheduleId,salaryGrade:e.salaryGrade,salaryStep:e.salaryStep,monthlyRate:e.salaryGrade===1?(e.salaryStep===1?"10000":"11234.56"):(e.salaryStep===1?"17543.21":"18987.65"),effectiveFrom:day("2026-01-01"),changedBy:actorId}))});
         await prisma.employeeAllowance.createMany({data:batch.filter((_,j)=>j%2===1).flatMap(e=>[{employeeId:e.id,allowanceTypeId:allowance.id,monthly:"9999",effectiveFrom:day("2026-01-01"),effectiveTo:day("2026-10-31"),grantedBy:actorId},{employeeId:e.id,allowanceTypeId:allowance.id,monthly:"9999",effectiveFrom:day("2026-12-01"),grantedBy:actorId}])});
       }
-      await prisma.employeeLoan.createMany({ data: batch.filter((_, j) => j % 5 === 0).map(e => ({
+      const loans=batch.filter((_, j) => j % 5 === 0).map(e => ({
+        id:randomUUID(),
         employeeId: e.id, loanTypeId: loanType.id, refNo: e.employeeNo, appliedAmount: "1000", balance: "1000",
         installment: "100", termMonths: 10, status: "ACTIVE" as const,
-      })) });
+      }));
+      await prisma.employeeLoan.createMany({data:loans});
+      await prisma.loanLedgerEntry.createMany({data:loans.map(l=>({loanId:l.id,type:"DISBURSEMENT",amount:"1000",refType:"SYSTEM",refId:randomUUID(),memo:"Synthetic opening",actorId}))});
     }
     const period = await prisma.payrollPeriod.create({ data: { label: key, from: day("2026-11-01"), to: day("2026-11-30"), cutoff: day("2026-11-30") } });
     const run = await prisma.payrollRun.create({ data: { periodId: period.id, status: "QUEUED", idempotencyKey: "run:" + period.id, log: [] } });

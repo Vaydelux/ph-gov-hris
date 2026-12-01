@@ -160,6 +160,7 @@ model UserProfile {
   email       String    @unique
   fullName    String
   active      Boolean   @default(true)
+  tokensValidAfter DateTime? // HRIS access-token cutoff; provider refresh revocation is separate
   employeeId   String?   @unique @db.Uuid
   employee     Employee? @relation("ProfileEmployee", fields: [employeeId], references: [id])
   employeeUser Employee? @relation("EmployeeUser")
@@ -386,6 +387,7 @@ model EmployeeScheduleAssignment {
   to         DateTime? @db.Date
   employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   shift      Shift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  @@index([employeeId, from, to])
 }
 
 model Holiday {
@@ -513,6 +515,7 @@ model LeavePolicy {
   annualDays    Int
   effectiveFrom DateTime  @db.Date
   leaveType     LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Cascade)
+  @@index([leaveTypeId, effectiveFrom])
 }
 
 model LeaveLedgerEntry {
@@ -811,6 +814,7 @@ model LoanLedgerEntry {
   loan      EmployeeLoan @relation(fields: [loanId], references: [id], onDelete: Restrict)
   @@unique([loanId, refType, refId]) // one payroll deduction per run per loan — retries can never double-post
   @@index([loanId, at])
+  @@index([refType, refId])
 }
 
 model LoanPaymentSchedule {

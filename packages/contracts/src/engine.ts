@@ -9,7 +9,17 @@
  */
 import type { ContributionRule, TaxBracket, WorkShift } from "./types";
 
-const sumCents = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const safeNumber = (n: bigint): number => {
+  if(n>BigInt(Number.MAX_SAFE_INTEGER)||n<BigInt(Number.MIN_SAFE_INTEGER))throw new Error("Unsafe monetary result");
+  return Number(n);
+};
+const sumCents = (xs: number[]) => safeNumber(xs.reduce((a,b)=>a+BigInt(b),0n));
+// Math.round semantics (ties toward +Infinity) without intermediate floating point.
+function roundedRatio(n:bigint,d:bigint):number{
+  if(d<=0n)throw new Error("Invalid monetary divisor");
+  const q=n/d,r=n%d;
+  return safeNumber(q+(r>=0n?(r*2n>=d?1n:0n):(-r*2n>d?-1n:0n)));
+}
 
 /* ---------- salary schedule (Standardized Salary Schedule) ---------- */
 export const stepSalaryCents = (step1Cents: number, step: number) =>
@@ -45,7 +55,7 @@ export function resolveEffectiveRule<T extends ContributionRule>(rules: T[], asO
 }
 
 /* ---------- contributions (basis points on monthly compensation) ---------- */
-export const bpsOf = (basisCents: number, bps: number) => Math.round((basisCents * bps) / 10_000);
+export const bpsOf = (basisCents: number, bps: number) => roundedRatio(BigInt(basisCents)*BigInt(bps),10_000n);
 export function contributionCents(rule: ContributionRule, monthlyCents: number): number {
   let basis = monthlyCents;
   if (rule.monthlyFloorCents != null) basis = Math.max(basis, rule.monthlyFloorCents);
@@ -79,12 +89,12 @@ export interface PayrollComputeResult {
   earningLines: Array<{ label: string; cents: number }>;
   deductionLines: Array<{ label: string; cents: number }>;
 }
-const dailyRateCents = (monthlyCents: number) => Math.round(monthlyCents / 22);
+const dailyRateCents = (monthlyCents: number) => roundedRatio(BigInt(monthlyCents),22n);
 export function computePayroll(i: PayrollComputeInput): PayrollComputeResult {
   const basic = i.monthlyBasicCents;
   const daily = dailyRateCents(basic);
-  const otCents = Math.round((daily / 8) * 1.25 * (i.otMin / 60));
-  const lateDeductCents = Math.round((daily / 480) * (i.lateMin + i.utMin)); // 480 min/day
+  const otCents = roundedRatio(BigInt(daily)*BigInt(i.otMin),384n);
+  const lateDeductCents = roundedRatio(BigInt(daily)*(BigInt(i.lateMin)+BigInt(i.utMin)),480n); // 480 min/day
   const earningLines = [
     { label: "Basic Salary (SG)", cents: basic },
     ...i.allowanceLines,
@@ -95,10 +105,10 @@ export function computePayroll(i: PayrollComputeInput): PayrollComputeResult {
   const gsisCents = contributionCents(i.gsisRule, basic);
   const philhealthCents = contributionCents(i.philhealthRule, basic);
   const pagibigCents = contributionCents(i.pagibigRule, basic);
-  const statutory = gsisCents + philhealthCents + pagibigCents;
+  const statutory = sumCents([gsisCents,philhealthCents,pagibigCents]);
   const wtaxCents = withholdingTaxCents(i.taxBrackets, Math.max(0, grossCents - statutory));
   const loanCents = Math.min(i.loanInstallmentCents, Math.max(0, grossCents - statutory - wtaxCents));
-  const totalDeductCents = statutory + wtaxCents + loanCents;
+  const totalDeductCents = sumCents([statutory,wtaxCents,loanCents]);
   const deductionLines = [
     { label: "GSIS Premium", cents: gsisCents },
     { label: "PhilHealth", cents: philhealthCents },

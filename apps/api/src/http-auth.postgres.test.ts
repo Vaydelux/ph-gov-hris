@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
@@ -142,6 +142,13 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
     expect(response.data).not.toHaveProperty("password");
     expect(response.correlation).toBeTruthy();
     expect((await request("/payroll", access)).status).toBe(403);
+  });
+  it("rejects an already issued access token after an HRIS security cutoff",async()=>{
+    const access=await token(owner);
+    expect((await request("/auth/me",access)).status).toBe(200);
+    await db.userProfile.update({where:{id:owner},data:{tokensValidAfter:new Date()}});
+    try{expect((await request("/auth/me",access)).status).toBe(401);}
+    finally{await db.userProfile.update({where:{id:owner},data:{tokensValidAfter:null}});}
   });
   it("returns exactly the released payslips belonging to the current employee", async () => {
     const a = await request<{id: string; ep: {netCents: number}}[]>("/payroll/payslips/mine?employeeId=" + other, await token(owner));
@@ -404,6 +411,13 @@ describe.skipIf(!enabled)("signed JWT through real NestJS HTTP and PostgreSQL", 
         expect(bytes).toBeDefined();expect(bytes!.length).toBe(row.file!.sizeBytes);
         expect(bytes!.subarray(0,row.type==="PAYSLIP"?5:2).toString()).toBe(row.type==="PAYSLIP"?"%PDF-":"PK");
         expect(row.file!.mime).toBe(row.type==="PAYSLIP"?"application/pdf":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        if(row.type==="PAYSLIP"){
+          const extracted=execFileSync("pdftotext",["-","-"],{input:bytes!,encoding:"utf8",timeout:10000});
+          expect(extracted).toContain("Government HRIS");
+          expect(extracted).toContain("Synthetic owner");
+          expect(extracted).toContain("Net: 1000");
+          expect(extracted).not.toContain("Synthetic other");
+        }
         if(row.type!=="PAYSLIP"){
           const wb=new ExcelJS.Workbook();await wb.xlsx.load(bytes!);
           const ws=wb.getWorksheet(row.type);

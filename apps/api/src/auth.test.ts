@@ -30,7 +30,7 @@ function request(authorization = "Bearer test") {
   return { req, ctx };
 }
 function fixture() {
-  vi.mocked(jwtVerify).mockResolvedValue({ payload: { sub, email: "fixture@example.test" }, protectedHeader: { alg: "RS256" } } as never);
+  vi.mocked(jwtVerify).mockResolvedValue({ payload: { sub, email: "fixture@example.test",iat:Math.floor(Date.now()/1000) }, protectedHeader: { alg: "RS256" } } as never);
   const findUnique = vi.fn().mockResolvedValue(profile(true, ["payroll.read"]));
   const guard = new SupabaseAuthGuard({ userProfile: { findUnique } } as never);
   return { findUnique, guard };
@@ -62,6 +62,15 @@ describe("authoritative authorization", () => {
     vi.mocked(jwtVerify).mockResolvedValue({ payload: { sub: "not-a-uuid" } } as never);
     await expect(guard.canActivate(request().ctx)).rejects.toThrow();
     expect(findUnique).not.toHaveBeenCalled();
+  });
+  it("rejects stale and future-issued access tokens",async()=>{
+    const {findUnique,guard}=fixture();
+    findUnique.mockResolvedValue({...profile(true,[]),tokensValidAfter:new Date()});
+    await expect(guard.canActivate(request().ctx)).rejects.toMatchObject({response:{code:"TOKEN_REVOKED"}});
+    findUnique.mockResolvedValue({...profile(true,[]),tokensValidAfter:new Date(Date.now()-60000)});
+    expect(await guard.canActivate(request().ctx)).toBe(true);
+    vi.mocked(jwtVerify).mockResolvedValue({payload:{sub,iat:Math.floor(Date.now()/1000)+3600}} as never);
+    await expect(guard.canActivate(request().ctx)).rejects.toMatchObject({response:{code:"INVALID_TOKEN"}});
   });
   it("denies payroll overview without the read grant", () => {
     const reflector = new Reflector();

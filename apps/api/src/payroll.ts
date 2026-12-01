@@ -20,6 +20,8 @@ import IORedis from "ioredis";
 import { withDeliveryDeadline } from "./queue-delivery";
 import { decimalCents, lineView, periodView, runView } from "./payroll-view";
 import { reconcilePayroll } from "./payroll-reconciliation";
+import { diagnoseLoan } from "./loan-reconciliation";
+import { productionPayrollEnabled } from "../../../packages/payroll-processing/src/policy-guard";
 import { assertPayrollTransition } from "@gov-hris/contracts";
 import { CurrentUser, RequirePermissions, type AuthUser } from "./auth";
 import { env, PrismaService, structuredLog, writeAudit } from "./platform";
@@ -43,7 +45,12 @@ export class PayrollService implements OnModuleDestroy {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
   /** Persist the run and audit together. A repeat request repairs a missing enqueue. */
+  private assertProductionPolicy() {
+    if(!productionPayrollEnabled(process.env))throw new ConflictException({code:"POLICY_REVIEW",message:"Production payroll policy approval required."});
+  }
+
   async generate(periodId: string, actor: AuthUser) {
+    this.assertProductionPolicy();
     if (typeof periodId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(periodId)) throw new BadRequestException({ code: "INVALID_PERIOD", message: "Invalid payroll period ID." });
     const key = `run:${periodId.toLowerCase()}`;
     periodId = periodId.toLowerCase();
@@ -87,6 +94,7 @@ export class PayrollService implements OnModuleDestroy {
     actor: AuthUser, action: string, stamp: "verifiedAt" | "approvedAt" | "releasedAt",
     field: "verifiedBy" | "approvedBy" | "releasedBy",
   ) {
+    this.assertProductionPolicy();
     return this.prisma.$transaction(async (tx) => {
       const run = await tx.payrollRun.findUnique({ where: { id: runId } });
       if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
@@ -118,6 +126,7 @@ export class PayrollService implements OnModuleDestroy {
 
   /** Transactional release: payslips + loan amortizations + attendance lock. */
   async release(runId: string, actor: AuthUser) {
+    this.assertProductionPolicy();
     const result = await this.prisma.$transaction(async (tx) => {
       const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { period: true } });
       if (!run) throw new NotFoundException({ code: "NOT_FOUND", message: "Run not found." });
@@ -132,7 +141,13 @@ export class PayrollService implements OnModuleDestroy {
       if (changed.count !== 1) {
         throw new ConflictException({ code: "INVALID_STATE", message: "Payroll run changed while release was being applied. Refresh and retry." });
       }
-      const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, rulesUsed: true } });
+      const lines = await tx.employeePayroll.findMany({ where: { runId }, orderBy: { id: "asc" }, select: { id: true, employeeId: true, loan: true, gross:true,totalDeduct:true,net:true,rulesUsed: true } });
+      // Never release inconsistent individual arithmetic, even when totals cancel.
+      for(const line of lines){
+        const gross=BigInt(decimalCents(line.gross)),deduct=BigInt(decimalCents(line.totalDeduct)),net=BigInt(decimalCents(line.net)),loan=BigInt(decimalCents(line.loan));
+        if(gross<0n||deduct<0n||net<0n||loan<0n||loan>deduct||gross-deduct!==net)
+          throw new ConflictException({code:"PAYROLL_RECONCILIATION_REQUIRED",message:"Invalid individual payroll arithmetic."});
+      }
       // The unique run ID makes numbers stable across retries and overlapping period labels.
       const existingSlips = await tx.payslip.findMany({ where: { payroll: { runId } }, select: { employeePayrollId: true } });
       // An approved run cannot legitimately contain committed release artifacts:
@@ -155,7 +170,7 @@ export class PayrollService implements OnModuleDestroy {
       const debtLines = lines.filter(line => Number(line.loan) > 0);
       for (let i = 0; i < debtLines.length; i += 200) {
         const batch = debtLines.slice(i, i + 200);
-        const loans = await tx.employeeLoan.findMany({ where: { employeeId: { in: batch.map(l => l.employeeId) }, status: "ACTIVE" } });
+        const loans = await tx.employeeLoan.findMany({ where: { employeeId: { in: batch.map(l => l.employeeId) }, status: "ACTIVE" },include:{ledger:{take:1001,select:{type:true,amount:true,refType:true,refId:true}}} });
         const byEmployee = new Map<string, typeof loans>();
         for (const loan of loans) {
           const matches = byEmployee.get(loan.employeeId) ?? [];
@@ -167,6 +182,8 @@ export class PayrollService implements OnModuleDestroy {
           const pinned = line.rulesUsed && typeof line.rulesUsed === "object" && !Array.isArray(line.rulesUsed) ? line.rulesUsed.loanId : null;
           if (matches.length !== 1 || matches[0].id !== pinned || !matches[0].installment.equals(line.loan) || matches[0].balance.lt(line.loan))
             throw new ConflictException({ code: "LOAN_REVIEW_REQUIRED", message: "Payroll loan deduction requires reconciliation before release." });
+          if(matches[0].ledger.length>1000||!diagnoseLoan(matches[0].balance,matches[0].status,matches[0].ledger).balanced)
+            throw new ConflictException({code:"LOAN_REVIEW_REQUIRED",message:"Loan opening and payment ledger must reconcile before payroll release."});
           return { loanId: matches[0].id, type: "PAYROLL_PAYMENT" as const, amount: line.loan,
             refType: "PAYROLL_RUN", refId: runId, memo: `Amortization — ${run.period.label}`, actorId: actor.sub };
         });

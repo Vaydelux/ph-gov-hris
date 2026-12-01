@@ -19,7 +19,7 @@ export async function reconcilePayroll(prisma: PrismaClient, id: string) {
       netCents: decimalCents(totals._sum.net ?? "0"), loanCents: decimalCents(totals._sum.loan ?? "0"),
       postedLoanCents: decimalCents(postings._sum.amount ?? "0") };
     // Aggregates can cancel offsetting errors; count individual arithmetic violations in SQL.
-    const invalidLines = await tx.employeePayroll.count({where:{runId,OR:[{gross:{lt:0}},{totalDeduct:{lt:0}},{loan:{lt:0}}]}});
+    const invalidLines = await tx.employeePayroll.count({where:{runId:id,OR:[{gross:{lt:0}},{totalDeduct:{lt:0}},{loan:{lt:0}}]}});
     const [identity] = await tx.$queryRaw<{ count: bigint }[]>`
       SELECT COUNT(*) AS count FROM "EmployeePayroll"
       WHERE "runId"=${id}::uuid AND gross-"totalDeduct"<>net

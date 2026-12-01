@@ -36,10 +36,12 @@ export class SupabaseAuthGuard implements CanActivate {
     const header = req.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : null;
     if (!token) throw new UnauthorizedException({ code: "UNAUTHORIZED", message: "Missing bearer token." });
-    let sub: string; let email: string;
+    let sub: string; let email: string; let issuedAt:number;
     try {
       const { payload } = await jwtVerify(token, jwks, { audience: "authenticated", issuer: env.SUPABASE_URL.replace(/\/$/, "") + "/auth/v1", algorithms: ["RS256", "ES256"], requiredClaims: ["sub", "exp", "iat"] });
       if (typeof payload.sub !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payload.sub)) throw new Error("Invalid subject");
+      if(typeof payload.iat!=="number"||!Number.isSafeInteger(payload.iat)||payload.iat<=0||payload.iat>Math.floor(Date.now()/1000)+30)throw new Error("Invalid issuance time");
+      issuedAt=payload.iat;
       sub = payload.sub;
       email = typeof payload.email === "string" ? payload.email : "";
     } catch {
@@ -55,6 +57,8 @@ export class SupabaseAuthGuard implements CanActivate {
     if (!profile || !profile.active)
       throw new ForbiddenException({ code: "ACCOUNT_DISABLED", message: "Account is disabled or unknown to the HRIS." });
 
+    if(profile.tokensValidAfter&&issuedAt<=Math.floor(profile.tokensValidAfter.getTime()/1000))
+      throw new UnauthorizedException({code:"TOKEN_REVOKED",message:"Access token predates the account security cutoff."});
     const roles = profile.roles.map((r) => r.role.code as string);
     const perms = new Set<string>();
     for (const r of profile.roles) for (const rp of r.role.rolePerms) perms.add(rp.permission.code);

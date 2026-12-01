@@ -13,6 +13,7 @@
 import type { PrismaClient, Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { computePayroll, resolveEffectiveRule } from "@gov-hris/contracts";
+import { validateContribution, validateTaxBrackets, validatePeriodRuleVersions, productionPayrollEnabled } from "./policy-guard";
 
 const cents = (d: { toString(): string }) => {
   const m=/^(-?)(\d+)(?:\.(\d{1,2}))?$/.exec(d.toString());
@@ -36,6 +37,8 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     if (claim.count !== 1) return; // duplicate or stale delivery; never reopen a finished run
     const run = await tx.payrollRun.findUniqueOrThrow({ where: { id: runId }, include: { period: true } });
 
+    if(!productionPayrollEnabled(process.env))throw new Error("Production payroll policy approval required");
+    if(run.period.closed||run.period.from>run.period.to)throw new Error("Closed or invalid payroll period");
     const asOf = run.period.to.toISOString().slice(0, 10);
     const rules = await tx.governmentContributionRule.findMany({
       where: { effectiveFrom: { lte: run.period.to } },
@@ -43,6 +46,7 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     });
     const pick = (code: string) => {
       const applicable=rules.filter(r=>r.scheme.code===code).sort((a,b)=>b.effectiveFrom.getTime()-a.effectiveFrom.getTime());
+      validatePeriodRuleVersions(applicable,run.period.from,run.period.to);
       if(applicable.length>1&&applicable[0].effectiveFrom.getTime()===applicable[1].effectiveFrom.getTime())throw new Error("Ambiguous effective contribution rule");
       return resolveEffectiveRule(
         rules
@@ -59,11 +63,15 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
     };
     const gsis = pick("GSIS"); const ph = pick("PHILHEALTH"); const pi = pick("PAGIBIG"); const wtax = pick("WTAX");
     if (!gsis || !ph || !pi || !wtax) throw new Error(`No effective government rules for period ending ${asOf} — publish rule versions first.`);
+    for(const rule of [gsis,ph,pi])validateContribution(rule);
+    validateContribution(wtax,true);
+    if(process.env.NODE_ENV==="production"&&[gsis,ph,pi,wtax].some(rule=>rule.demo))throw new Error("Demo contribution rules cannot compute production payroll");
     const brackets = rules.find((r) => r.id === wtax.id)!.taxBrackets.map((b) => ({
       id: b.id, ruleId: b.ruleId, fromCents: cents(b.fromAmt), toCents: b.toAmt ? cents(b.toAmt) : null,
       baseCents: cents(b.baseAmt), rateBps: b.rateBps,
     }));
 
+    validateTaxBrackets(brackets);
     const employees = await tx.employee.findMany({
       where: { status: "ACTIVE" },
       include: {
@@ -128,6 +136,8 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         allowanceTypes.add(a.allowanceTypeId);
       }
       const att = e.attendanceDays;
+      if(att.some(a=>[a.totalMin,a.lateMin,a.undertimeMin,a.otMin].some(n=>!Number.isSafeInteger(n)||n<0||n>1440)))
+        throw new Error("Invalid attendance minutes require review");
       const snap = {
         present: att.filter((a) => ["ON_TIME", "LATE", "UNDERTIME", "LATE_AND_UNDERTIME", "OFFICIAL_BUSINESS"].includes(a.status)).length,
         lateDays: att.filter((a) => a.lateMin > 0).length,
@@ -146,6 +156,11 @@ export async function computeRun(prisma: PrismaClient, runId: string): Promise<v
         loanInstallmentCents: e.loans[0] ? cents(e.loans[0].installment) : 0,
         attendanceSnapshot: snap,
       });
+      if([res.grossCents,res.totalDeductCents,res.netCents,res.loanCents].some(n=>!Number.isSafeInteger(n)||n<0) ||
+        BigInt(res.grossCents)-BigInt(res.totalDeductCents)!==BigInt(res.netCents))
+        throw new Error("Invalid payroll result requires review");
+      if(e.loans[0]&&res.loanCents!==cents(e.loans[0].installment))
+        throw new Error("Partial payroll loan deduction requires review");
       gross += res.grossCents; deduct += res.totalDeductCents; net += res.netCents;
       const lineId = randomUUID();
       lines.push({
